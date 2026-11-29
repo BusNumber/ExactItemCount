@@ -9,7 +9,8 @@
 --
 -- Usage: luajit tests/run_tests.lua
 -- Anything the stubs cannot model (real panel rendering, atlas art, RefreshData's actual
--- pipeline, item-cache timing, taint) belongs on CONTRIBUTING.md's in-game checklist.
+-- pipeline, item-cache timing, taint) needs the real client; CONTRIBUTING.md's in-game
+-- smoke test covers the essentials.
 
 local here = (arg and arg[0] or ""):match("^(.*[/\\])") or ""
 local root = here .. ".." .. (here:find("\\") and "\\" or "/")

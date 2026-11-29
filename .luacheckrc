@@ -37,8 +37,11 @@ read_globals = {
 	"C_TradeSkillUI",
 	-- The bare item/currency globals (GetItemInfo, GetItemInfoInstant, GetItemCount,
 	-- GetDetailedItemLevelInfo, GetCoinTextureString, ...) are deliberately absent:
-	-- patch 12.1.5 removed their deprecation shims, so the only spelling that exists
-	-- in-game is C_Item.* / C_CurrencyInfo.*. Fix the call site; don't add them here.
+	-- patch 12.1.5 removed their deprecation shims (Blizzard_DeprecatedItemScript, which
+	-- had aliased them since the 11.0 move into C_Item, plus the currency and socket
+	-- shims), so the only spelling that exists in-game is C_Item.* / C_CurrencyInfo.*.
+	-- Leaving them out makes a regression fail CI instead of failing in game. Fix the
+	-- call site; don't add them here.
 
 	-- frames, mixins, UI utilities
 	"CreateAtlasMarkup",

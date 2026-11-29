@@ -387,6 +387,37 @@ test("locale_slash_command", function()
 	assertTrue(slash(S, "find")[1]:find("/eic find <name or item link>", 1, true), "usage still prints")
 end)
 
+test("locale_switch_leaves_saved_data_untouched", function()
+	-- Only display text is localized: choosing a language adds settings.locale and
+	-- changes nothing else. Counts, characters and every other setting read the same
+	-- before the choice and after the reload that applies it.
+	local function deepCopy(v)
+		if type(v) ~= "table" then return v end
+		local out = {}
+		for key, value in pairs(v) do out[key] = deepCopy(value) end
+		return out
+	end
+	local ns, S = loadAddon({ noPEW = true, locale = standInLocale("xxXX", {}), db = function(world)
+		local db = acornDB(world)
+		db.settings = { hideZero = true, bankMode = "never" }
+		return db
+	end })
+	assertEq(ns.GetLocaleCode(), "enUS")
+	local before = deepCopy(_G.ExactItemCountDB)
+
+	slash(S, "locale xxXX")
+	local saved = _G.ExactItemCountDB
+	local ns2 = loadAddon({ noPEW = true, db = saved, locale = standInLocale("xxXX", {}) })
+	assertEq(ns2.GetLocaleCode(), "xxXX", "the reload applied the choice")
+
+	local after = deepCopy(_G.ExactItemCountDB)
+	assertEq(after.settings.locale, "xxXX")
+	after.settings.locale = nil
+	assertEq(after, before, "nothing but the choice itself changed")
+	assertEq(after.settings.hideZero, true)
+	assertEq(after.settings.bankMode, "never")
+end)
+
 test("locale_slash_command_before_settings_exist", function()
 	-- No ADDON_LOADED yet: nothing can be saved, so every form just lists.
 	local ns, S = loadAddon({ noAddonLoaded = true, noPEW = true })

@@ -8,6 +8,26 @@ Most "how many do I have?" addons count purely by item. But crafted profession g
 
 Exact Item Count splits the count by item level and labels each with its crafting-quality rank, so you can tell at a glance.
 
+## Features
+
+- **Counts split by item level and crafting quality**: an R5 and an R4 of the same
+  crafted piece each get their own row, and so do gold and silver reagents, under one
+  total.
+- **Everything you own, wherever it is**: bags, character bank, warband bank, equipped
+  gear (profession tools and accessories included), your mailbox, and all of your other
+  characters.
+- **Every count says where**: `(bags 2 · warband 60 · Liara 30)`.
+- **Upgrade tracks on dropped gear**, like `658 (H 2/6)`.
+- **Recipes also count the item they craft**, with its own breakdown.
+- **Auction listings on their own line**, never mixed into what you own.
+- **Mail on its way keeps counting**: items you send to your own characters, auction
+  house purchases and cancelled listings, until they're collected.
+- **Search from chat**: `/eic find <name or item link>` looks anything up without
+  hovering it.
+- **Remembered between sessions**: bank and alt counts are there anywhere, anytime.
+- **Options for all of it**: show each location always, only while you hold a modifier
+  key, or never.
+
 ## What it shows
 
 When you hover an item, a section is added under the normal tooltip. Every count carries a dimmed where-is-it breakdown — your bags, your bank, the warband bank, the gear you have equipped, your mailbox, and each of your other characters by name. (`★n` below stands in for the in-game quality icon.)
@@ -105,33 +125,41 @@ Exact Item Count — 2 matches for "hide":
 3. The folder name must be **`ExactItemCount`** (it has to match `ExactItemCount.toc`).
 4. Restart WoW, or `/reload` if it's running. Make sure **Exact Item Count** is enabled in the AddOns list on the character-select screen.
 
-That's it. Options live under **Options → AddOns → Exact Item Count** (or `/eic`): toggle each location — bank, warband bank, equipped items, mail, other characters, the `On auction` section (always / only while a modifier key is held / never), plus checkboxes for whether to count your alts' equipped gear and whether to include their auction listings; compact-tooltip modes, including whether recipe tooltips count the crafted item (always / only while the key is held / never); and a list of your scanned characters with per-character hide and delete. The same command doubles as the chat search: `/eic find <name or item link>`.
+That's it.
 
-## Scope (current version)
+## Options
 
-- ✅ Bags (live), character bank and warband bank (updated whenever you visit a bank)
-- ✅ Equipped items — worn gear plus profession tools and accessories (updated as you change gear)
-- ✅ All of your characters — anything scanned while playing an alt shows up account-wide
-- ✅ Per-item-level breakdown with crafting-quality rank and upgrade-track progress
-- ✅ Recipes: the crafted item is counted too, with its own breakdown
-- ✅ Auction listings — a separate `On auction` count, never mixed into the owned total
-  (updated when you visit the auction house)
-- ✅ Mail — items in your mailbox (updated when you open it), plus mail in transit:
-  items sent to your own characters (counted under the recipient), and your auction
-  house purchases and cancelled listings (counted as your mail) — until collected
-- ✅ Where-it-is breakdown on every count
-- ✅ Chat search — `/eic find <name or item link>` looks anything up without hovering it
-- ✅ Settings (display-only filtering — what's counted on screen, never what's cached)
-- ⬜ Amount of gold *(planned)*
+Under **Options → AddOns → Exact Item Count**, or type `/eic`:
+
+- **Locations**: your bank, warband bank, equipped items, mail, other characters and
+  the `On auction` section can each be shown always, only while you hold a modifier
+  key, or never. Your own bags always count. Two checkboxes decide whether your alts'
+  equipped gear and their auction listings are included.
+- **Compact tooltip**: pick the modifier key, and keep the where-is-it breakdown, the
+  per-rank rows, or the crafted item on recipe tooltips tucked away until you hold it.
+  Choose how alts are listed (the top few by count, every name, or one total), merge
+  bank and warband bank into one entry, or hide the section for items you own none of.
+- **Characters**: every character the addon has seen, with per-character hide and
+  delete.
+
+Settings only change what's shown, never what's remembered, so any choice can be
+flipped straight back.
 
 ## Performance & safety
 
-Light by design: it reads your bags only when their contents change, rereads your equipped gear when you swap a piece, snapshots your bank and warband bank while the bank window is open (your auction listings while the auction house is open, and your mailbox while it's open — never per tooltip), and adds a few lines to tooltips. Snapshots are remembered between sessions (saved in the `ExactItemCountDB` saved variable), which is how bank and alt counts stay available anywhere — even at the mailbox on another character. It performs **read-only** operations and does nothing that could taint Blizzard's secure code.
+Light by design. It reads your bags only when their contents change and your equipped
+gear when you swap a piece, and it looks at your bank, your auction listings and your
+mailbox only while those windows are open, never per tooltip. What it sees is
+remembered between sessions, which is how bank and alt counts are there anywhere, even
+at the mailbox on another character.
+
+It is **read-only**: it never moves, sells or mails anything, and it does nothing that
+could taint Blizzard's UI.
 
 ## Contributing
 
 Bug reports and PRs are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for the
-dev setup and the in-game test checklist, and [DESIGN.md](DESIGN.md) for why the
+dev setup, the checks and the in-game smoke test, and [DESIGN.md](DESIGN.md) for why the
 tooltip renders the way it does. One hard rule: all code must be original work —
 nothing ported from other addons, whatever their license.
 

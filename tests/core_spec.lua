@@ -561,7 +561,7 @@ test("send_credit_commit_on_success", function()
 end)
 
 test("send_credit_hook_reread_vs_event_snapshot", function()
-	-- (a) Slots already cleared when the post-hook runs (the unverified-in-game case):
+	-- (a) Slots already cleared when the post-hook runs (the hostile case):
 	-- the event-built snapshot is credited instead.
 	local _, S = loadAddon({ db = function(S)
 		S.defineItem(301, { name = "Acorn" })
@@ -944,7 +944,7 @@ test("commodity_credit_guards", function()
 	local function pending() return _G.ExactItemCountDB.chars[H.OWN].mailPending end
 	S.fire("AUCTION_HOUSE_SHOW")
 	-- No intent in hand: a PURCHASED may be a buyer taking YOUR listing (whether the
-	-- event fires seller-side is unverified -- the gate makes it moot), a SUCCEEDED
+	-- event fires seller-side is not known -- the gate makes it moot), a SUCCEEDED
 	-- has nothing to describe, and a won-toast with neither slot nor committed batch
 	-- refines nothing.
 	S.fire("COMMODITY_PURCHASED", 301, 10)

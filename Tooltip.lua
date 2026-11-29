@@ -20,6 +20,7 @@ local function C(hex, text)
 	return "|cff" .. hex .. text .. "|r"
 end
 
+-- C_Item.* aliases, never the bare globals of the same names (gone since 12.1.5).
 local GetItemInfoInstant      = C_Item.GetItemInfoInstant
 local GetDetailedItemLevelInfo = C_Item.GetDetailedItemLevelInfo
 local RequestLoadItemDataByID = C_Item.RequestLoadItemDataByID
@@ -41,6 +42,10 @@ local requestedLoad = {}
 -- "-12-" atlas family. `isGear` picks the priority (equipment reads crafted quality first,
 -- everything else reads reagent quality first) so a reagent shows its new icon rather than
 -- the old gear star. Pass the full hyperlink so bonus IDs resolve the right per-quality value.
+-- Mixing the families up is easy to miss: the gear Tier1/Tier2 atlases on a reagent render
+-- the old pre-Midnight art, not a blank. (If a star ever does render blank, the atlas
+-- name is the first thing to check.) The one-call shortcut
+-- C_Texture.GetCraftingReagentQualityChatIcon was removed in 12.0 -- don't reach for it.
 local function GetQuality(link, isGear)
 	if not link then return nil end
 	if isGear then
@@ -796,8 +801,9 @@ end
 -- chat-link popup, and the two comparison tooltips. The section renders on any
 -- GameTooltipTemplate frame, but only these known frames are refreshed on a key flip --
 -- anything else keeps the key state it rendered with when it opened. All four globals
--- exist before addons load; RefreshData (GameTooltipDataMixin, verified in live FrameXML)
--- is presence-checked per frame, so a frame without it is simply left alone.
+-- exist before addons load; RefreshData (a GameTooltipDataMixin method, absent from the
+-- wiki's GameTooltip page) is presence-checked per frame, so a frame without it is
+-- simply left alone.
 local WATCHED_TOOLTIPS = { GameTooltip, ItemRefTooltip, ShoppingTooltip1, ShoppingTooltip2 }
 
 local modWatcher = CreateFrame("Frame")

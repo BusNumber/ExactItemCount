@@ -659,6 +659,39 @@ test("auction_default_excludes_alts", function()
 	end
 end)
 
+test("auction_hovered_row_borrows_track_badge", function()
+	local lTrack
+	loadAddon({ noPEW = true, db = function(S)
+		S.defineItem(102, { name = "Dropped Helm", equipLoc = "INVTYPE_HEAD" })
+		lTrack = S.link(102, "t", { ilvl = 613 })
+		return H.db({ chars = { [H.OWN] = H.charStore({
+			bags = H.dbItems({ { id = 102, count = 1, ilvl = 613, link = lTrack,
+				track = { name = "Hero", step = 2, max = 6 } } }),
+			-- Listings are scanned without an upgrade track: none is readable at the AH.
+			auctions = H.dbItems({
+				{ id = 102, count = 1, ilvl = 613, link = lTrack },
+				{ id = 102, count = 1, ilvl = 600, link = S.link(102, "p", { ilvl = 600 }) },
+			}),
+		}) } })
+	end })
+	local tip = H.hover({ id = 102, hyperlink = lTrack, lines = {
+		{ leftText = "Upgrade Level: Hero 2/6" },
+	} })
+	H.assertSectionInvariant(tip)
+	-- The listed 613 IS the hovered variant, so its row borrows the hovered tooltip's own
+	-- track badge; the other listed item level keeps the trackless form.
+	assertEq(H.plainLines(tip), {
+		" ",
+		"Total items owned: 1 (bags 1)",
+		"  613 (H 2/6): 1 (bags 1)",
+		"On auction: 2",
+		"  613 (H 2/6): 1",
+		"  ilvl 600: 1",
+	})
+	assertTrue(tip.lines[5]:find("|cffffd100", 1, true) ~= nil, "the borrowed-badge row is the hovered one")
+	assertTrue(tip.lines[6]:find("|cffffd100", 1, true) == nil, "the other listed row stays unmarked")
+end)
+
 test("auction_zero_renders_no_line", function()
 	local ns = loadAddon({ noPEW = true, db = function(S)
 		S.defineItem(301, { name = "Acorn" })

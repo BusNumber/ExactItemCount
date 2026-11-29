@@ -2,7 +2,7 @@
 -- Covers everything Core.lua, Tooltip.lua AND Settings.lua touch at load and during the
 -- tested flows -- unlike a typical addon harness, all three files load here (the Settings
 -- panel builds against the fake `Settings` API below; its rendered UI is never asserted
--- on -- panel behavior stays on the in-game checklist).
+-- on -- panel behavior needs the real client).
 --
 -- Usage: local stubs = dofile("tests/wow_stubs.lua"); stubs.install(); ...
 -- install() resets every knob, so each test starts from a clean world.
@@ -477,8 +477,8 @@ function M.install()
 		return (s and s.link ~= false) and s.link or nil
 	end
 	_G.SendMail = function()
-		-- The live client's behavior here is the design's open question; the knob models
-		-- the hostile answer (slots already cleared when post-hooks run).
+		-- Whether the live client still holds the slots when post-hooks run is not
+		-- known; the knob models the hostile answer (slots already cleared).
 		if M.sendSlotsClearOnSend then M.sendSlots = {} end
 	end
 	-- Both live signatures: hooksecurefunc(name, fn) wraps _G[name],

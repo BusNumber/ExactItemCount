@@ -48,7 +48,10 @@ local mailOpen = false
 local sendSnapshot -- outgoing attachment slots as an items table, rebuilt on MAIL_SEND_INFO_UPDATE
 local pendingSend  -- { recipientKey, items } stashed by the SendMail hook until the send resolves
 -- AH purchase/cancel intents (see the hook block at the end of the file). None persist:
--- an intent the finalization event never resolves dies with the AH visit.
+-- an intent the finalization event never resolves dies with the AH visit. The commodity
+-- intent is a single slot by design: Blizzard serializes purchases through one BuyDialog.
+-- Concurrent API-driven purchases could misattribute a quantity -- bounded, and healed
+-- by the next inbox scan.
 local commodityIntent    -- { itemID, quantity, wonQty? } stashed by the ConfirmCommoditiesPurchase
                          -- hook; wonQty is the actual fill when the won-toast landed pre-commit
 local commodityCancelled -- the demoted intent (Blizzard's BuyDialog cancels on hide, success included)
@@ -69,7 +72,8 @@ end
 -- plus the profession/cooking/fishing tool & accessory slots (20-30). Unlike purchased
 -- bank-tab bag IDs (which must be fetched live -- see ReadableBankTabs), inventory slot
 -- IDs are fixed game constants, so a static list is correct; GetInventoryItemID simply
--- returns nil for an empty or non-existent slot.
+-- returns nil for an empty or non-existent slot. The tool slots are the point of the
+-- list: a crafter's equipped profession tool is the addon's primary use case.
 local EQUIPPED_SLOTS = {}
 for slot = INVSLOT_FIRST_EQUIPPED, INVSLOT_LAST_EQUIPPED do
 	EQUIPPED_SLOTS[#EQUIPPED_SLOTS + 1] = slot
@@ -78,7 +82,11 @@ for slot = 20, 30 do
 	EQUIPPED_SLOTS[#EQUIPPED_SLOTS + 1] = slot
 end
 
--- Hot-path locals.
+-- Hot-path locals. Every item call is spelled C_Item.*: the bare globals of the same
+-- names (GetItemInfo, GetItemInfoInstant, GetDetailedItemLevelInfo, ...) lost their
+-- deprecation shims in 12.1.5 and are plain nil there, so the item locals below alias the
+-- namespaced functions, never the old globals. The inventory and mail functions were
+-- never namespaced; those are native globals and stay.
 local GetContainerNumSlots    = C_Container.GetContainerNumSlots
 local GetContainerItemInfo    = C_Container.GetContainerItemInfo
 local GetCurrentItemLevel     = C_Item.GetCurrentItemLevel
@@ -129,10 +137,16 @@ local MAX_MAIL_SEND    = ATTACHMENTS_MAX_SEND or 12
 -- (auto-return happens at 30 days); a day of slack avoids clock-skew edge cases.
 local MAIL_PENDING_SECONDS = 31 * 24 * 60 * 60
 
--- Equip locations that do NOT count as gear. Non-equippable items return
--- "INVTYPE_NON_EQUIP_IGNORE" from GetItemInfoInstant -- the token was renamed from
--- "INVTYPE_NON_EQUIP" in 10.2.6; the old name is kept defensively. Shared with the
--- tooltip layer so both route by the same definition of "gear".
+-- "Gear" is decided by equip location (4th return of GetItemInfoInstant), never by item
+-- class: profession tools and accessories are item class 19 (Profession), not
+-- Weapon/Armor, so a class test would miss the addon's primary use case. Their equip
+-- locations (INVTYPE_PROFESSION_TOOL / _GEAR) pass this gate, so tools get item-level
+-- rows for free.
+-- These are the equip locations that do NOT count as gear. Non-equippable items return
+-- "INVTYPE_NON_EQUIP_IGNORE" -- the token was renamed from "INVTYPE_NON_EQUIP" in
+-- 10.2.6; the old name is kept defensively. Denylisting only the old name would silently
+-- classify everything as gear (reagents and Hearthstones would grow ilvl rows). Shared
+-- with the tooltip layer so both route by the same definition of "gear".
 local NON_GEAR_EQUIP_LOCS = {
 	[""] = true,
 	INVTYPE_BAG = true,
@@ -174,6 +188,8 @@ end
 
 -- Scan a TooltipDataLine[] for the upgrade-track line; returns (name, step, max) or nil.
 -- Used at scan time for owned stacks and by the tooltip layer for the hovered item.
+-- Tooltip data lines arrive pre-surfaced (since 10.1), so leftText is readable directly
+-- with no TooltipUtil.SurfaceArgs call.
 function ns.ParseUpgradeTrack(lines)
 	if not (trackPattern and lines) then return nil end
 	for _, line in ipairs(lines) do
@@ -333,6 +349,9 @@ end
 -- must not wipe the character-bank snapshot it cannot read. Returns the purchased tabs'
 -- bag IDs only when their contents are actually readable right now; nil means "keep
 -- whatever snapshot you have".
+-- The tab bag IDs are always fetched, never hardcoded: they differ between client
+-- versions (12.1.7 raised both bank types to nine tabs and moved the warband tabs' IDs),
+-- and the legacy bank indices (Bank -1, Bankbag_*, Reagentbank -3) no longer exist.
 local function ReadableBankTabs(bankType)
 	if C_Bank.CanUseBank and not C_Bank.CanUseBank(bankType) then return nil end
 	local tabs = C_Bank.FetchPurchasedBankTabIDs(bankType)
@@ -390,6 +409,10 @@ end
 -- Listings carry no ItemLocation and no readable tooltip data, so ilvl comes from the
 -- itemKey (0 for commodities) with the link as fallback, and the upgrade track is left
 -- unrecorded (nil fetchTip) -- a listed stack renders the trackless "ilvl X:" row form.
+-- A commodity listing can arrive with no itemLink at all: the nil link is stored as is,
+-- and the quality join's all-or-nothing rule absorbs a tier that cannot resolve.
+-- The owned-listings query sent when the AH opens can be throttled away by the server.
+-- The snapshot is then stale, never wrong, and the next owned-auctions update heals it.
 local function ScanAuctions()
 	local char = EnsureChar()
 	if not char then return end
@@ -414,7 +437,9 @@ end
 -- The inbox downloads to the client in pages: GetInboxNumItems() returns (numItems,
 -- totalItems) where numItems is what is downloaded and indexable (1..numItems) and
 -- totalItems is the server-side total -- the client shows at most 100 messages, and
--- past that only removing mail surfaces the rest. totalItems > numItems therefore means
+-- past that only removing mail surfaces the rest. (It is a total, not a capacity:
+-- Blizzard's own inbox frame treats totalItems - numItems as overflow against
+-- MAX_INBOX_SIZE = 100.) totalItems > numItems therefore means
 -- "this scan cannot see everything": keep the stored snapshot (nil, the ReadableBankTabs
 -- convention). No refetch loop here -- Blizzard's own InboxFrame re-issues CheckInbox()
 -- until the two converge, firing MAIL_INBOX_UPDATE each round, which rescans. A complete
@@ -775,6 +800,8 @@ end
 -- linkless commodity listings). GetByName's first pass, shared with the chat search's
 -- enumeration -- one body, two callers, so the visit set can never drift (the same rule
 -- that keeps auctionsOnly inside ForEachSourceStore instead of a second iterator).
+-- Two tables rather than one [id] = link-or-true map: a `true` sentinel would leak a
+-- non-string into the string-typed link consumers (ItemName, the quality lookups).
 -- `filter` is the ForEachSourceStore filter, including auctionsOnly.
 local function CollectIDs(filter)
 	local ids, repLinks = {}, {}
@@ -791,7 +818,9 @@ ns.CollectItemIDs = CollectIDs
 -- The one name-resolution rule (the quality-sibling join key and the chat search both
 -- use it): the session's item cache first, the stored link's bracket name as the
 -- cold-cache fallback. nil when neither resolves -- such an id can't join any name
--- match, the accepted failure mode documented in DESIGN.
+-- match until the cache warms. One accepted limit: a stored link carries the name in
+-- the language of the client that scanned it, so an account played in two client
+-- languages does not join its tiers across them.
 function ns.ItemName(id, repLink)
 	return GetItemNameByID(id) or LinkName(repLink)
 end
@@ -860,8 +889,11 @@ end
 -- client has the character's item data (so its scan reads nothing), and
 -- PLAYER_EQUIPMENT_CHANGED does NOT fire on login (gear isn't "changing", it's just
 -- present) -- so without piggybacking on the same delayed event that fixes bags, equipped
--- would stay empty until the first manual gear swap. The scan is a cheap ~30-slot sweep,
--- so a full rebuild per change is fine.
+-- would stay empty until the first manual gear swap. The same event is the backstop for
+-- any slot that might not fire PLAYER_EQUIPMENT_CHANGED (the profession-tool slots are
+-- the ones to suspect): equipping moves the item out of a bag, so the swap is never
+-- missed for long. The scan is a cheap ~30-slot sweep, so a full rebuild per change is
+-- fine.
 -- Auctions follow the bank's open-flag pattern: the owned-listings query is fired when
 -- the AH opens, and OWNED_AUCTIONS_UPDATED rescans only while the flag is up -- a stray
 -- post-close event must not scan stale API state. The close handler clears the flag
@@ -907,6 +939,7 @@ frame:RegisterEvent("MAIL_FAILED")
 frame:RegisterEvent("MAIL_UNLOCK_SEND_ITEMS")
 frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
 	if event == "ADDON_LOADED" then
+		-- Our own ADDON_LOADED is the earliest point the SavedVariable global is safe.
 		if arg1 ~= addonName then return end
 		if not (ExactItemCountDB and ExactItemCountDB.version == DB_VERSION and ExactItemCountDB.chars) then
 			-- Version mismatch (or first run): rebuild rather than migrate. Everything
@@ -987,6 +1020,8 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
 		-- fires on some path. Intent-gated: with no matching Confirm stash this may be
 		-- a buyer taking YOUR listing, and a quantity above the request cannot be our
 		-- purchase; both leave the stash for the real resolution (SUCCEEDED below).
+		-- ITEM_PURCHASED is declared and just as silent, which is why buyouts key on
+		-- AUCTION_HOUSE_PURCHASE_COMPLETED instead: never build on either.
 		local slot = commodityIntent or commodityCancelled
 		if slot and slot.itemID == arg1
 			and type(arg2) == "number" and arg2 > 0 and arg2 <= slot.quantity then
@@ -1009,9 +1044,12 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
 		-- (commodityName, commodityQuantity) -- the buyer's "You won X" chat toast,
 		-- carrying the ACTUAL fill. Refiner only, NEVER a committer: a name+quantity
 		-- payload cannot be attributed safely enough to commit (a straggling toast
-		-- from purchase A must not credit a pending same-item purchase B -- see
-		-- DESIGN). Pre-commit it annotates the slot; post-commit it shrinks the
-		-- committed batch, downward only and only on a positively resolved name.
+		-- from purchase A must not credit a pending same-item purchase B).
+		-- Pre-commit it annotates the slot; post-commit it shrinks the committed
+		-- batch, downward only and only on a positively resolved name. Whether a fill
+		-- from several sellers fires one toast or one per fill is not known; since
+		-- every ambiguous path only shrinks, cross-talk is an undercount the next
+		-- inbox scan heals.
 		local qty = arg2
 		if type(qty) == "number" and qty > 0 then
 			local slot = commodityIntent or commodityCancelled
@@ -1089,11 +1127,13 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
 		-- (auctionID) -- the async completion of CancelAuction; the cancelled stack
 		-- returns by mail. The payload is only trustworthy for ITEM listings: a
 		-- commodity-listing cancel fires this with a junk low value (observed: 1),
-		-- so an unmatched payload leaves the stash for the owned-list sweep. Either
-		-- way the owned-listings requery is nudged: it hands the sweep its complete
-		-- result set and drops the cancelled listing from the "On auction" scope;
-		-- until it lands, the brief mail+auction double-show is the documented
-		-- accepted staleness (the two scopes never sum into one number).
+		-- so an unmatched payload leaves the stash for the owned-list sweep.
+		-- (Blizzard's only consumer of this event ignores the payload, which is how
+		-- the junk value ships unnoticed.) Either way the owned-listings requery is
+		-- nudged: it hands the sweep its complete result set and drops the cancelled
+		-- listing from the "On auction" scope; until it lands, the brief
+		-- mail+auction double-show is an accepted staleness (the two scopes never
+		-- sum into one number).
 		local e = pendingCancels[arg1]
 		if e then
 			pendingCancels[arg1] = nil
@@ -1140,13 +1180,16 @@ end)
 -- Send-crediting: SendMail(recipient, ...) is the one moment the recipient name is in
 -- hand, so a post-hook stashes { recipient's char key, the outgoing attachments }. The
 -- call is async -- the stash commits on MAIL_SEND_SUCCESS and is discarded on failure,
--- cancel, or mailbox close (branches above). Whether the attachment slots are still
--- readable inside the hook is unverified in-game, so the running sendSnapshot (rebuilt
--- on MAIL_SEND_INFO_UPDATE) is the fallback; a readable re-read here is fresher and
--- wins. A recipient that doesn't normalize to a scanned character key credits nothing:
--- mail to anyone else is a gift leaving ownership, correctly counted nowhere. The
--- type() guard keeps a future rename from erroring at load -- the send-crediting half
--- then silently disables while the inbox half keeps working.
+-- cancel, or mailbox close (branches above). The attachment slots may no longer be
+-- readable inside the hook, so the running sendSnapshot (rebuilt on
+-- MAIL_SEND_INFO_UPDATE) is the fallback; a readable re-read here is fresher and wins.
+-- If both come up empty no batch is appended: crediting degrades to "not recorded",
+-- never to a wrong count. A recipient that doesn't normalize to a scanned character key
+-- credits nothing: mail to anyone else is a gift leaving ownership, correctly counted
+-- nowhere. SendMail is script-restricted (blocked from macros) but free for addon code
+-- and not on the hooksecurefunc blocklist, so a post-hook is allowed. The type() guard
+-- keeps a future rename from erroring at load -- the send-crediting half then silently
+-- disables while the inbox half keeps working.
 if hooksecurefunc and type(SendMail) == "function" then
 	hooksecurefunc("SendMail", function(recipient)
 		local key = KnownCharKey(recipient)
@@ -1164,6 +1207,9 @@ end
 -- are gated on ahOpen (the OWNED_AUCTIONS_UPDATED discipline: a stray call with the AH
 -- closed must not plant a lingering intent); the per-function type() guards are the
 -- SendMail rename insurance -- a renamed API silently disables its credit path only.
+-- The hooks use the table form, hooksecurefunc(C_AuctionHouse, name, fn): these calls
+-- need a hardware event and are blocked from macros, but they are neither protected nor
+-- on the hook blocklist, so post-hooking them is allowed.
 if hooksecurefunc and C_AuctionHouse then
 	if type(C_AuctionHouse.ConfirmCommoditiesPurchase) == "function" then
 		-- (itemID, quantity) -- the moment the player commits to the quoted purchase.
@@ -1177,6 +1223,8 @@ if hooksecurefunc and C_AuctionHouse then
 	end
 	if type(C_AuctionHouse.StartCommoditiesPurchase) == "function" then
 		-- A new quote flow: whatever purchase state preceded it is not this purchase.
+		-- The hook reads no arguments on purpose: Blizzard's own UI passes a third
+		-- unitPrice beyond the documented (itemID, quantity).
 		hooksecurefunc(C_AuctionHouse, "StartCommoditiesPurchase", function()
 			commodityIntent, commodityCancelled, commodityCommitted = nil, nil, nil
 		end)
@@ -1186,8 +1234,9 @@ if hooksecurefunc and C_AuctionHouse then
 		-- success path, and after a mid-session /reload its frames receive events
 		-- before this addon's -- a plain discard would then always run ahead of the
 		-- commit and no commodity credit could ever land. The demoted slot still
-		-- commits on COMMODITY_PURCHASED; the guard keeps a second Cancel call (there
-		-- is one per dialog hide) from wiping it.
+		-- commits on COMMODITY_PURCHASE_SUCCEEDED (and on the legacy
+		-- COMMODITY_PURCHASED); the guard keeps a second Cancel call (there is one
+		-- per dialog hide) from wiping it.
 		hooksecurefunc(C_AuctionHouse, "CancelCommoditiesPurchase", function()
 			if commodityIntent then
 				commodityCancelled, commodityIntent = commodityIntent, nil
@@ -1218,6 +1267,10 @@ if hooksecurefunc and C_AuctionHouse then
 		-- and keeps no auctionIDs, so the listing's stack is read from the live owned
 		-- list while it still exists; a non-Active listing returns gold, not items,
 		-- and an unreadable list degrades to "not recorded", never to a wrong count.
+		-- A cancel started from the commodity drill-down view passes an aggregate
+		-- search row's auctionID rather than one read from the owned list. The
+		-- server accepts it, which implies it is the own listing's id; if such a
+		-- cancel ever stops crediting, suspect this lookup first.
 		hooksecurefunc(C_AuctionHouse, "CancelAuction", function(auctionID)
 			if not ahOpen or auctionID == nil then return end
 			local list = GetOwnedAuctions and GetOwnedAuctions()

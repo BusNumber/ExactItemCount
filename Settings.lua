@@ -42,8 +42,10 @@ local DEFAULTS = {
 	bankMerge   = "separate",  -- "separate" | "modifier" (merged unless held) | "merged"
 	hideZero    = false,       -- drop the whole section when the total is 0
 }
--- One more key lives in the settings table without a default: `locale`, the text
--- language set explicitly with /eic locale. Absent means "follow the game client".
+-- Two more keys live in the settings table without a default. `locale` is the text
+-- language set explicitly with /eic locale; absent means "follow the game client".
+-- `hiddenChars` maps a character's full Name-Realm key to true (true or absent, never
+-- false); the table itself is created at load.
 
 -- Allowed values per enum setting; anything else in a hand-edited SavedVariables file
 -- degrades to the default instead of surprising the display code.
@@ -195,6 +197,8 @@ local function BuildCharactersPanel(category)
 		row:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_HEIGHT)
 		row:SetPoint("RIGHT", content, "RIGHT", 0, 0)
 
+		-- Both button atlases are Blizzard's own art: the red X from character creation
+		-- and the eye from the quick-join list.
 		row.del = CreateFrame("Button", nil, row)
 		row.del:SetSize(16, 16)
 		row.del:SetPoint("RIGHT", row, "RIGHT", -8, 0)
@@ -308,8 +312,10 @@ local function RegisterPanel()
 	local category, layout = Settings.RegisterVerticalLayoutCategory("Exact Item Count")
 	categoryID = category:GetID()
 
-	-- Binds settings[key] to a panel control. RegisterAddOnSetting reads and writes that
-	-- exact table, so `settings` (== db.settings) must never be replaced after this.
+	-- Binds settings[key] to a panel control. RegisterAddOnSetting (post-11.0 signature:
+	-- category, variable, variableKey, variableTbl, varType, name, default) reads and
+	-- writes that exact table, so `settings` (== db.settings) must never be replaced after
+	-- this: a swap would silently decouple the panel from the SavedVariable.
 	local function Register(key, name)
 		return Settings.RegisterAddOnSetting(category, addonName .. "_" .. key, key,
 			settings, type(DEFAULTS[key]), name, DEFAULTS[key])
@@ -406,6 +412,8 @@ end
 -- Called by Core.lua once the SavedVariable exists (its ADDON_LOADED handler). Fills
 -- defaults -- `== nil` checks, never falsy: a persisted `false` must survive -- and
 -- discards values an old version or a hand-edit left invalid, then builds the panel.
+-- The order matters: panel registration binds to this table as it stands, so every
+-- default has to be in place first.
 function ns.InitSettings(database)
 	db = database
 	local s = database.settings
