@@ -21,6 +21,8 @@ and every alt. Right in the item tooltip.
 - **Search from chat**: no item in hand? `/eic find hide` lists every match with
   counts and places, alts named. Click a result for the full breakdown.
 - **Remembered between sessions**: bank and alt counts show up anywhere, anytime.
+- **WoW: Forever too**: the same counts and places. Forever has no crafting ranks or
+  reagent tiers, so every item is one total.
 
 ## What it looks like
 

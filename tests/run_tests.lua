@@ -134,6 +134,7 @@ end
 local H = {}
 
 H.OWN = "Tester-TestRealm" -- the stub identity's DB key
+H.FOREVER_OWN = "Tester Surname" -- ...and its key in a WoW: Forever world (stubs.forever)
 
 local MID = " \194\183 " -- the UTF-8 middle-dot separator production emits
 
@@ -303,10 +304,13 @@ function H.pending(sentAt, stacks)
 	return { sentAt = sentAt, items = H.dbItems(stacks) }
 end
 
--- t = { chars = { [key] = charStore }, warband = items, settings = table }
+-- t = { chars = { [key] = charStore }, warband = items, settings = table, game = stamp }
+-- A WoW: Forever world needs game = "forever": data without the stamp is Retail's, and
+-- the addon rebuilds it there instead of reading it.
 function H.db(t)
 	return {
 		version = 1,
+		game = t.game,
 		chars = t.chars or {},
 		warband = t.warband and H.snap(t.warband) or nil,
 		settings = t.settings,
@@ -402,7 +406,7 @@ local T = {
 }
 
 for _, spec in ipairs({ "core_spec.lua", "settings_spec.lua", "tooltip_spec.lua", "find_spec.lua",
-	"locale_spec.lua" }) do
+	"locale_spec.lua", "forever_spec.lua" }) do
 	assert(loadfile(here .. spec))(T)
 end
 

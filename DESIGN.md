@@ -23,6 +23,52 @@ Everything in this addon rests on how quality is encoded for different item fami
   already count separately; the work goes the other way — joining the siblings back
   together under one shared total and labeling each tier's star.
 
+## Game versions
+
+The addon runs in Retail and in WoW: Forever from one set of files, and everything in
+this document holds in both. Forever differs as follows; each difference is stated here
+once, and the sections below point back instead of repeating it.
+
+- **No crafting ranks, reagent tiers or upgrade tracks.** Everything that isn't gear is
+  a [plain item](#plain-items), and a piece of gear exists at a single item level. A
+  gear breakdown of one row would only repeat its lead line, so in Forever the rows
+  show only when there are two or more: owned at two item levels, or owned at one and
+  hovered at another. The rule is the row count, not the game's item data, so rows come
+  back by themselves if item-level variants ever appear. Retail keeps every row, single
+  ones included.
+- **Characters have a first name and a surname, and no realm.** The location suffix and
+  `/eic find` name an alt by first name only; the Characters page shows the full name.
+  Two characters sharing a first name merge in the suffix, exactly as same-named
+  characters on two realms do in Retail.
+- **Only characters on the current ruleset count.** Nothing can be mailed from one
+  ruleset to another, so an item held there can never reach this character; counting it
+  would answer "how many do I own" with items that are out of reach for good. A
+  character on a different ruleset is left out of the tooltip, of `On auction` and of
+  `/eic find` alike, and the Characters page lists it with an `(other ruleset)` tag so
+  its absence is explained. A character whose ruleset is not known counts: the doubt is
+  resolved toward showing an item, never toward hiding one.
+- **The keyring is part of the bags.** A key counts under `bags`.
+- **The shared bank is the account bank.** Its contents count under an `account N`
+  token, in the warband token's place. The two settings that exist for the warband bank
+  (its *Locations* entry and the bank-merge choice) are not shown and stay at their
+  defaults: always counted, never merged.
+
+Considered and rejected:
+
+- **A separate Forever edition.** The two games share every rule but the differences
+  above, and two copies of the counting and rendering code is how they would start to
+  disagree.
+- **The ruleset as part of a character's identity.** A character can move to another
+  ruleset and keep its name, which would leave its old entry behind as a second
+  character. The ruleset is recorded beside the character instead, and refreshed each
+  time it logs in.
+- **Reworded shared-bank settings for Forever.** Whether a Forever character has an
+  account bank at all is the game's call, and two more controls with their own wording
+  are clutter when it does not. Whatever that bank holds is counted regardless, so not
+  showing the settings never hides an item.
+- **Full names in the suffix.** A suffix is one tooltip line, and a surname rarely
+  tells two of your own characters apart; the Characters page is where it matters.
+
 ## Rules that hold everywhere
 
 A change anywhere in the code can break one of these without obviously touching the
@@ -59,6 +105,8 @@ protected only by this list.
   a credit, and the next full inbox scan supersedes them all (see [Mail](#mail)).
 - **Stored data is language-free and rebuildable**; `settings` is the only real user
   data (see [Versioning policy](#versioning-policy)).
+- **In Forever, a character on another ruleset counts nowhere**, and one whose ruleset
+  is unknown counts everywhere (see [Game versions](#game-versions)).
 
 **Display**
 
@@ -83,9 +131,16 @@ protected only by this list.
   second copy; that is how the two would start to disagree.
 - **Every displayed word comes from the string table** (see
   [Localization](#localization)).
+- **One codebase for every supported game.** A difference between Retail and Forever is
+  a guarded branch inside the existing layers, never a second copy of a scan, a
+  renderer or a file. Only the data layer knows which game it is; the other layers ask
+  it what this game has (see [Game versions](#game-versions)).
 
 **Considered and rejected**
 
+- A separate Forever edition, the ruleset as part of a character's identity, reworded
+  shared-bank settings in Forever, and full names in the suffix
+  ([Game versions](#game-versions)).
 - Split "you vs alts" totals, and a right-aligned count column
   ([The grand total](#the-grand-total)).
 - Translating the upgrade-track badge, or mapping it back to English
@@ -110,12 +165,14 @@ protected only by this list.
 ### Sources
 
 Counts come from the current character's **bags** (backpack + 4 bags + reagent bag,
-live), the **character bank** and **warband (account) bank** (snapshots taken while the
-bank is open), the character's **equipped** items (worn gear plus profession/cooking/
-fishing tools & accessories, rescanned on every equipment change), the character's
+live; in Forever the keyring too), the **character bank** and **warband (account) bank**
+(snapshots taken while the bank is open), the character's **equipped** items (worn gear
+plus profession/cooking/fishing tools & accessories, rescanned on every equipment
+change), the character's
 **mailbox** (snapshot taken while the mailbox is open, plus in-transit credits for mail
 sent to your own characters — see [Mail](#mail)), and **alts** (every character the
-addon has scanned, bags + bank + equipped + mail combined per alt). Everything persists
+addon has scanned, bags + bank + equipped + mail combined per alt; in Forever, those on
+the current ruleset — see [Game versions](#game-versions)). Everything persists
 in the `ExactItemCountDB` SavedVariable, so bank, equipped, mail, and alt data survive
 relogs.
 
@@ -139,8 +196,9 @@ the tooltip's width.
 
 Weapons, armor, **and profession tools/accessories** always get a per-ilvl breakdown —
 all gear has an item level worth showing, *including* plain dropped pieces (their ilvl
-is in Blizzard's tooltip). One row per ilvl, **highest first**, reading
-`<ilvl> <star>: <count> (<locations>)`:
+is in Blizzard's tooltip). Forever is the one exception: a breakdown that would be a
+single row is not shown there (see [Game versions](#game-versions)). One row per ilvl,
+**highest first**, reading `<ilvl> <star>: <count> (<locations>)`:
 
 - **ilvl leads, the rank star trails as a badge** — crest brackets mean the same
   crafting rank legitimately exists at far-apart ilvls, so rank alone doesn't even sort
@@ -352,8 +410,9 @@ Two kinds of data feed the one number:
   running (played on another PC, or parked). Only a recipient that resolves to one of
   your scanned characters is credited (a bare name means your own realm, a typed realm
   is matched in its normalized form, and letter case is ignored, accented and non-Latin
-  letters included) — mail to anyone else is a gift leaving your ownership, correctly
-  counted nowhere.
+  letters included; in Forever the full name is matched, first name and surname joined
+  by a space or a hyphen, and a first name alone resolves to nobody) — mail to anyone
+  else is a gift leaving your ownership, correctly counted nowhere.
 
 **Auction-house mail** uses the same credits. Buying from the auction house and
 cancelling one of your own listings both put goods in transit by mail, so each
@@ -415,7 +474,8 @@ The total line and each breakdown row carry a dimmed per-location split:
 `645 <star>: 3 (bags 2 · bank 1 · warband 3 · equipped 1 · Liara 1)`.
 
 - Fixed order `bags · bank · warband · equipped · mail · alts`, with alts sorted
-  **count descending**. Zero-count locations are omitted.
+  **count descending**. Zero-count locations are omitted. In Forever `account` stands
+  where `warband` does.
 - Shown whenever the count is above zero, **including single-location** (`(bags 3)`) —
   a no-suffix line never needs interpreting.
 - The whole `bags <n>` token renders one step brighter than the rest of the suffix, so
@@ -433,7 +493,8 @@ The total line and each breakdown row carry a dimmed per-location split:
   name+count unconditionally.
 - Bare `bags`/`bank`/`equipped`/`mail` always mean the character you're on. Alts are
   **name + count only** (`Liara 140`), realm stripped — same-named alts across realms
-  merge in display; the DB key keeps the realm. (The `On auction` sub-section's suffix
+  merge in display; the DB key keeps the realm. In Forever it is the surname that is
+  stripped. (The `On auction` sub-section's suffix
   has its own two-token vocabulary — `yours` + alt names — see
   [On auction](#on-auction).)
 - **Source-major lines** (`Bags: N` per location, the way inventory addons usually
@@ -448,7 +509,7 @@ The total line and each breakdown row carry a dimmed per-location split:
   token.
 - Bank + warband can render as one combined `banks N` token (`bankMerge`, optionally
   modifier-gated); merging only happens when **both** are present — a lone token never
-  merges.
+  merges. Retail only.
 
 ### Ordering and hover marking
 
@@ -509,7 +570,8 @@ settings.
   (`altAuctions`, default **off**) nests under it the same way. Unlike `altEquipped`,
   this one is a strict sub-gate of its parent (with the sub-section on *Never* it can
   change nothing), so it reads disabled then, the way the Top-N slider follows its
-  detail mode.
+  detail mode. In Forever the *Warband bank* entry is not shown (see
+  [Game versions](#game-versions)).
 - **Compact tooltip**: modifier key (Alt default / Shift / Ctrl — Alt because Shift
   doubles as the game's compare-items key, which would flip Shift-gated sources on every
   gear comparison; the default only reaches **fresh installs**, and an existing install
@@ -521,8 +583,8 @@ settings.
   is the selected mode; the crafted-product sub-section on recipe tooltips is its own
   tri-state (`recipeProductMode`: *Always show* / *Only while held* / *Never*, default
   always — a tri-state like the sources, since "only while held" keeps the game's
-  longest tooltips compact on demand); bank/warband suffix merging; hide-at-zero ("Hide
-  when total is 0").
+  longest tooltips compact on demand); bank/warband suffix merging (Retail only);
+  hide-at-zero ("Hide when total is 0").
 - **Labels that name the modifier key**: a dropdown choice such as "Only while Shift is
   held" picks up a changed key the next time that dropdown opens, so a *closed* dropdown
   keeps showing the old key name until then — known, accepted. A checkbox's name is
@@ -531,8 +593,10 @@ settings.
 - Modifier state is read live on every render, and an open tooltip updates in place when
   the key changes (see [Where the section appears and live
   updates](#where-the-section-appears-and-live-updates)).
-- **Characters page**: every scanned char as full `Name-Realm` (the one place
-  realm-twins are distinguishable), current char marked and sorted first, scan-age per
+- **Characters page**: every scanned char under its full name — `Name-Realm`, or first
+  name and surname in Forever (the one place same-named characters are
+  distinguishable) — with one on another ruleset tagged `(other ruleset)`, current char
+  marked and sorted first, scan-age per
   snapshot (`bags 2h ago · bank never`), an eye toggling the account-wide `hiddenChars`
   flag (present on the current char's row too — it controls visibility in *other*
   characters' sessions), and a delete button (confirmation popup; never on the current
@@ -567,9 +631,12 @@ otherwise.
   clutter, and a typed command is an explicit ask — a `Never`'d bank silently hiding
   the only copy would be exactly the silent-failure trust-killer a counter must avoid
   — so find ignores the bank/warband/equipped/mail/alts modes, `altEquipped`,
-  `auctionsMode`, and `altAuctions` alike. The one gate honored is `hiddenChars` (the
-  Characters-page eye): hiding a character is data-level intent, not display gating.
-  Chat output is a snapshot — no modifier gating and no live update.
+  `auctionsMode`, and `altAuctions` alike. Two gates are honored, neither of them a
+  display setting: `hiddenChars` (the Characters-page eye; hiding a character is
+  data-level intent, not display gating) and, in Forever, the ruleset (a character on
+  another one holds nothing that can reach you — see
+  [Game versions](#game-versions)). Chat output is a snapshot — no modifier gating and
+  no live update.
 - **Output**: a header (`Exact Item Count — 3 matches for "hide":`), then one line per
   match: the stored representative link (clickable — clicking opens the chat-link
   popup, which already carries the full tooltip section, breakdown rows included), or
@@ -720,9 +787,11 @@ each, are in `Settings.lua`.
 - **The current character's scan writes straight into its own entry.** The saved data
   is the single source of truth: an alt's session reads this character exactly the way
   this session reads alts.
-- **Character entries are keyed by full `Name-Realm`.** Display strips the realm, so
-  same-named alts on two realms merge in the suffix; the Characters page is the one
-  place they are distinguishable.
+- **Character entries are keyed by the character's full name**: `Name-Realm` in Retail,
+  first name and surname in Forever. Display strips the realm or the surname, so
+  same-named alts merge in the suffix; the Characters page is the one place they are
+  distinguishable. A Forever character's ruleset is a field of its entry, never part of
+  the key.
 - **An upgrade track is captured once per group**, first stack wins, like the link. A
   same-ilvl cross-track collision is rare and tolerated.
 
@@ -736,12 +805,19 @@ reading a newer DB) rebuilds the DB but **carries `settings` over**, the one pie
 real user data. Real `version == k → transform` migration code is only warranted if a
 future version ever stores non-reconstructible data beyond `settings`.
 
+The data also records which game wrote it. Retail and Forever name characters
+differently, so one game's entries would read as phantom alts in the other, the current
+character among them. Data written by the other game is therefore rebuilt exactly like
+a version mismatch, settings carried; data with no record is Retail's.
+
 **Additive changes never bump the version** (new optional field, new setting, new
 source store): readers tolerate `nil`, and whatever settings table arrives is sanitized
 at load — missing keys are default-filled with `== nil` checks (never falsy — a
 persisted `false` must survive), out-of-enum/of-range/wrong-type values reset to their
-defaults, and `hiddenChars` flags whose character data is gone are pruned (a hidden flag
-is meaningless without the data, which is also why deleting a character drops its flag).
+defaults, a setting whose control this game does not show is held at its default (a
+stored value with no control could hide counts with no way back), and `hiddenChars`
+flags whose character data is gone are pruned (a hidden flag is meaningless without the
+data, which is also why deleting a character drops its flag).
 If a setting is ever removed, its persisted key gets explicitly dropped there too.
 
 `addonVersion` (the TOC version string, restamped every load) is a write-only

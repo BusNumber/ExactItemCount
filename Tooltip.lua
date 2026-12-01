@@ -111,11 +111,12 @@ local function BuildFilter(s)
 end
 
 -- Location breakdown for one count, pre-colored: " (bags 2 · bank 1 · warband 3 · Liara 1)".
--- Fixed order bags / bank(s) / warband / equipped / mail / alts, alts by count descending
--- (name ascending as a stable tiebreak); zero-count locations never appear (the aggregator
--- omits them), so an empty sources table -- and the synthetic owned-0 rows that have none at
--- all -- yields "". The whole "bags N" token renders one step brighter than the rest: "how
--- many on me right now" is one glance, and no bright token anywhere reads as "none on you".
+-- Fixed order bags / bank(s) / warband (or account) / equipped / mail / alts, alts by
+-- count descending (name ascending as a stable tiebreak); zero-count locations never
+-- appear (the aggregator omits them), so an empty sources table -- and the synthetic
+-- owned-0 rows that have none at all -- yields "". The whole "bags N" token renders one
+-- step brighter than the rest: "how many on me right now" is one glance, and no bright
+-- token anywhere reads as "none on you".
 -- "equipped" (the current character's worn gear) and "mail" (this character's mailbox plus
 -- its uncollected in-transit sends) sit at the dim base like bank/warband -- nothing in a
 -- mailbox is "in hand". Bare bags/bank/equipped/mail always mean the current character;
@@ -146,8 +147,14 @@ local function SourceSuffix(sources, opts)
 		if sources.bank then
 			Add(SUFFIX, L.SUFFIX_BANK:format(sources.bank))
 		end
+		-- One account-wide bank store, two names for it: the warband bank, or the
+		-- account bank in a game that has that one instead (the data layer says which).
 		if sources.warband then
-			Add(SUFFIX, L.SUFFIX_WARBAND:format(sources.warband))
+			if ns.SHARED_BANK == "account" then
+				Add(SUFFIX, L.SUFFIX_ACCOUNT:format(sources.warband))
+			else
+				Add(SUFFIX, L.SUFFIX_WARBAND:format(sources.warband))
+			end
 		end
 	end
 	if sources.equipped then
@@ -240,6 +247,11 @@ local function ShowGearBreakdown(tooltip, entry, link, hoveredTrack, opts, markO
 	if hoveredIlvl and not seen[hoveredIlvl] and not markOnly then
 		rows[#rows + 1] = hoveredIlvl
 	end
+	-- Where an item exists at a single item level, one row can only restate the lead
+	-- line above it, so a lone row is not drawn. Two rows always are: the test is the
+	-- row count, so a second item level (owned, or hovered while another is owned)
+	-- brings the breakdown back by itself.
+	if #rows == 1 and not ns.ITEM_LEVEL_VARIANTS then return end
 	table.sort(rows, function(a, b) return a > b end)
 
 	for _, ilvl in ipairs(rows) do

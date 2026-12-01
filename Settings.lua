@@ -42,10 +42,14 @@ local DEFAULTS = {
 	bankMerge   = "separate",  -- "separate" | "modifier" (merged unless held) | "merged"
 	hideZero    = false,       -- drop the whole section when the total is 0
 }
+-- warbandMode and bankMerge belong to the warband bank. In a game whose account-wide bank
+-- is not the warband bank their controls are not built, and both are held at the
+-- defaults above at load (see InitSettings).
+--
 -- Two more keys live in the settings table without a default. `locale` is the text
 -- language set explicitly with /eic locale; absent means "follow the game client".
--- `hiddenChars` maps a character's full Name-Realm key to true (true or absent, never
--- false); the table itself is created at load.
+-- `hiddenChars` maps a character's full key (as the Characters page lists it) to true
+-- (true or absent, never false); the table itself is created at load.
 
 -- Allowed values per enum setting; anything else in a hand-edited SavedVariables file
 -- degrades to the default instead of surprising the display code.
@@ -152,9 +156,10 @@ ns.OnLocale(function()
 	StaticPopupDialogs["EXACTITEMCOUNT_DELETE_CHAR"].text = L.POPUP_DELETE_CHAR
 end)
 
--- The Characters page: one row per scanned character -- full Name-Realm key (the tooltip
--- merges same-named alts across realms; this list must not), scan age, an eye toggling
--- the account-wide hidden flag, and a delete button (never on the current character).
+-- The Characters page: one row per scanned character -- its full key (the tooltip merges
+-- same-named alts; this list must not), a tag when the counts leave it out for sitting
+-- on another ruleset, scan age, an eye toggling the account-wide hidden flag, and a
+-- delete button (never on the current character).
 -- The list rebuilds wholesale on show and after every toggle/delete; the roster is tiny
 -- and static while the panel is up, so no scroll-virtualization machinery.
 local ROW_HEIGHT = 26
@@ -281,8 +286,12 @@ local function BuildCharactersPanel(category)
 			-- A hidden character's name grays out (and the "(current)" tag dims with it),
 			-- so the disabled rows read at a glance, not only from the eye's tint.
 			row.name:SetFontObject(hidden and "GameFontDisable" or "GameFontHighlight")
-			row.name:SetText(key .. (key == me
-				and (" |cff" .. (hidden and "4e7a4e" or "00ff00") .. L.CHAR_CURRENT .. "|r") or ""))
+			-- A character the counts leave out for being on another ruleset says so
+			-- here, in the suffix's dim gray: this row is the only place it still shows.
+			row.name:SetText(key
+				.. (key == me
+					and (" |cff" .. (hidden and "4e7a4e" or "00ff00") .. L.CHAR_CURRENT .. "|r") or "")
+				.. (ns.IsOtherRuleset(key) and (" |cff808080" .. L.CHAR_OTHER_RULESET .. "|r") or ""))
 			row.age:SetText(L.CHAR_AGES:format(
 				Ago(char.bags and char.bags.scannedAt),
 				Ago(char.bank and char.bank.scannedAt),
@@ -325,8 +334,13 @@ local function RegisterPanel()
 	layout:AddInitializer(CreateSettingsListSectionHeaderInitializer(L.HEADER_LOCATIONS))
 	Settings.CreateDropdown(category, Register("bankMode", L.OPT_BANK), TriStateOptions,
 		L.OPT_BANK_TIP)
-	Settings.CreateDropdown(category, Register("warbandMode", L.OPT_WARBAND), TriStateOptions,
-		L.OPT_WARBAND_TIP)
+	-- The two warband-bank controls (this one and the bank-merge dropdown further down)
+	-- exist only where the account-wide bank is the warband bank.
+	local hasWarbandBank = ns.SHARED_BANK == "warband"
+	if hasWarbandBank then
+		Settings.CreateDropdown(category, Register("warbandMode", L.OPT_WARBAND), TriStateOptions,
+			L.OPT_WARBAND_TIP)
+	end
 	local equippedInit = Settings.CreateDropdown(category, Register("equippedMode", L.OPT_EQUIPPED),
 		TriStateOptions, L.OPT_EQUIPPED_TIP)
 	local altEquippedInit = Settings.CreateCheckbox(category, Register("altEquipped", L.OPT_ALT_EQUIPPED),
@@ -390,8 +404,10 @@ local function RegisterPanel()
 		sliderInit:SetParentInitializer(altsDetailInit,
 			function() return settings.altsDetail == "topn" end)
 	end
-	Settings.CreateDropdown(category, Register("bankMerge", L.OPT_BANK_MERGE), BankMergeOptions,
-		L.OPT_BANK_MERGE_TIP)
+	if hasWarbandBank then
+		Settings.CreateDropdown(category, Register("bankMerge", L.OPT_BANK_MERGE), BankMergeOptions,
+			L.OPT_BANK_MERGE_TIP)
+	end
 	Settings.CreateCheckbox(category, Register("hideZero", L.OPT_HIDE_ZERO), L.OPT_HIDE_ZERO_TIP)
 
 	-- Footer: support link and version. The URL lives only in the TOC's X-Donate field
@@ -426,6 +442,13 @@ function ns.InitSettings(database)
 		if v == nil or type(v) ~= type(default) or (ENUMS[key] and not ENUMS[key][v]) then
 			s[key] = default
 		end
+	end
+	-- The warband-bank settings have no controls where there is no warband bank (see
+	-- RegisterPanel). A stored non-default -- a copied or hand-edited file -- would then
+	-- hide that bank's counts with nothing in the panel to bring them back, so both are
+	-- held at their defaults there.
+	if ns.SHARED_BANK ~= "warband" then
+		s.warbandMode, s.bankMerge = DEFAULTS.warbandMode, DEFAULTS.bankMerge
 	end
 	-- NaN passes the type check above and would ride through floor/min/max unchanged.
 	if s.altsTopN ~= s.altsTopN then s.altsTopN = DEFAULTS.altsTopN end

@@ -56,7 +56,10 @@ widgetMeta = {
 local function resetState()
 	M.now = 1000              -- _G.time() clock
 	M.charName = "Tester"
+	M.surname = nil           -- UnitName's second return: only WoW: Forever supplies one
 	M.realm = "TestRealm"     -- nil models pre-PLAYER_ENTERING_WORLD (charKey unresolvable)
+	M.gameRules = {}          -- [Enum.GameRule.*] = true, read by C_GameRules.IsGameRuleActive
+	                          -- (a Forever world only -- see M.forever)
 	M.locale = "enUS"         -- GetLocale(): the client's language. Locale.lua reads it once
 	                          -- at load, so set it in loadAddon's setup hook
 	M.metadata = { Version = "test" }
@@ -93,6 +96,24 @@ end
 
 function M.setTime(t) M.now = t end
 function M.advance(dt) M.now = M.now + dt end
+
+-- Turns the freshly installed world into WoW: Forever. Call it from loadAddon's setup
+-- hook: the game is read once, when Core.lua loads. It mirrors what that client reports:
+-- its project ID, a surname as UnitName's second return, an EMPTY-STRING realm (there are
+-- no realms, and "" is truthy), the keyring's bag index, and the three ruleset game rules
+-- (all off = the Normal ruleset; flip M.gameRules[Enum.GameRule.*] for another one).
+-- install() undoes all of it, so the next test starts on Retail again.
+function M.forever()
+	_G.WOW_PROJECT_ID = 18
+	_G.WOW_PROJECT_CAMELOT = 18
+	M.surname = "Surname"
+	M.realm = ""
+	_G.Enum.BagIndex.Keyring = -1
+	_G.Enum.GameRule = { HardcoreRuleset = 10, PvPRuleset = 213, RPRuleset = 214 }
+	_G.C_GameRules = {
+		IsGameRuleActive = function(rule) return M.gameRules[rule] or false end,
+	}
+end
 
 -- ---------------------------------------------------------------------------
 -- Item/link model. Quality and ilvl resolve link-first then fall back to the
@@ -241,8 +262,13 @@ function M.install()
 
 	_G.time = function() return M.now end
 	_G.GetLocale = function() return M.locale end
-	_G.UnitName = function() return M.charName end
+	_G.UnitName = function() return M.charName, M.surname end
 	_G.GetNormalizedRealmName = function() return M.realm end
+	-- Which game this is. Cleared on every install so a Forever world (M.forever) can
+	-- never leak into a later test: no project ID at all reads as Retail.
+	_G.WOW_PROJECT_ID = nil
+	_G.WOW_PROJECT_CAMELOT = nil
+	_G.C_GameRules = nil
 
 	_G.IsAltKeyDown = function() return M.keys.ALT end
 	_G.IsShiftKeyDown = function() return M.keys.SHIFT end
@@ -329,6 +355,11 @@ function M.install()
 				nil, item and item.classID or nil
 		end,
 		GetCurrentItemLevel = function(loc)
+			-- The keyring is not a bag, and whether the live client accepts an item
+			-- location for one of its slots is not known: production must never ask.
+			if loc.kind == "bag" and loc.bag == -1 then
+				error("GetCurrentItemLevel: no item location for a keyring slot", 2)
+			end
 			local s = stackAt(loc)
 			return s and s.ilvl or nil
 		end,

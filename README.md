@@ -1,6 +1,6 @@
 # Exact Item Count
 
-A lightweight World of Warcraft addon that tells you **how many of an item you own — broken down by item level and crafting quality** — right in the item tooltip.
+A lightweight World of Warcraft addon that tells you **how many of an item you own — broken down by item level and crafting quality** — right in the item tooltip. For Retail and WoW: Forever.
 
 ## Why
 
@@ -27,6 +27,8 @@ Exact Item Count splits the count by item level and labels each with its craftin
 - **Remembered between sessions**: bank and alt counts are there anywhere, anytime.
 - **Options for all of it**: show each location always, only while you hold a modifier
   key, or never.
+- **Retail and WoW: Forever**: the same counts and places in both. Forever has no
+  crafting ranks or reagent tiers, so there every item is one total.
 
 ## What it shows
 
@@ -101,6 +103,15 @@ Total items owned: 5 (bags 1 · warband 3 · Liara 1)
 
 If you own none anywhere, the section collapses to `Total items owned: 0`. And if you have a small army of alts, the long tail of names collapses into a single `+4 alts 22`.
 
+**In WoW: Forever** — the same section, simpler. Forever has no crafting ranks, reagent
+tiers or upgrade tracks, so an item is one total and where it is. Alts show by first
+name, and only alts on your current ruleset are counted. Keys on your keyring count as
+`bags`:
+
+```
+Total items owned: 14 (bags 6 · bank 3 · Liara 5)
+```
+
 **Search from chat** — no item in hand? `/eic find <name>` searches everything the
 addon has scanned and prints the matches with the same where-is-it breakdown (every alt
 named). Type part of a name, or shift-click an item link into the command for an exact
@@ -122,6 +133,7 @@ Exact Item Count — 2 matches for "hide":
 2. Copy the folder into your AddOns directory so it sits at:
   - **Windows:** `World of Warcraft\_retail_\Interface\AddOns\ExactItemCount\`
   - **macOS:** `World of Warcraft/_retail_/Interface/AddOns/ExactItemCount/`
+  - **WoW: Forever:** the same path, with `_forever_` in place of `_retail_`.
 3. The folder name must be **`ExactItemCount`** (it has to match `ExactItemCount.toc`).
 4. Restart WoW, or `/reload` if it's running. Make sure **Exact Item Count** is enabled in the AddOns list on the character-select screen.
 
@@ -141,6 +153,8 @@ Under **Options → AddOns → Exact Item Count**, or type `/eic`:
   bank and warband bank into one entry, or hide the section for items you own none of.
 - **Characters**: every character the addon has seen, with per-character hide and
   delete.
+
+WoW: Forever has no warband bank, so the two warband bank options aren't shown there.
 
 Settings only change what's shown, never what's remembered, so any choice can be
 flipped straight back.

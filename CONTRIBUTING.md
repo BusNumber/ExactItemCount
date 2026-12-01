@@ -25,7 +25,8 @@ declined.
    ```
 
    The folder (or symlink) name must be exactly **`ExactItemCount`** — it has to match
-   the `.toc` base name.
+   the `.toc` base name. WoW: Forever's folder is `_forever_/Interface/AddOns`; link the
+   clone there as well to test in that game.
 2. Enable Lua error display in-game: `/console scriptErrors 1`.
 3. After editing files, `/reload` picks up the changes.
 
@@ -37,6 +38,11 @@ Code conventions (DESIGN.md has the reasons):
   `ns.Get*` seams, and `Tooltip.lua` reads only through those seams.
 - Display text never goes inline: every string the addon shows is a key in
   `Locales/enUS.lua`, read as `L.KEY`.
+- One codebase runs in Retail and in WoW: Forever. A difference between the two is a
+  guarded branch in the existing files, never a second copy of anything. Only
+  `Core.lua` knows which game it is; the other files read what it exports about the
+  game (`ns.SHARED_BANK`, `ns.ITEM_LEVEL_VARIANTS`). A function that exists in only one
+  of the games is checked for before it is called.
 
 ### Where documentation goes
 
@@ -69,7 +75,8 @@ The suite loads every file the TOC lists, in TOC order, against the WoW API stub
 `tests/wow_stubs.lua`, and drives them through the addon's own event handlers: scans
 run off fixture bags, banks, mail and worn gear, and tooltips render through the real
 tooltip hook into a fake tooltip whose recorded lines the tests assert on. Each test
-boots a fresh addon world.
+boots a fresh addon world: Retail by default, WoW: Forever when its setup hook calls
+`stubs.forever()`.
 
 What it locks down is DESIGN.md: the "Rules that hold everywhere" section plus each
 feature's display rules. The test names say which rule each one covers, and the spec
@@ -82,6 +89,7 @@ files follow the layers:
 | `settings_spec.lua` | defaults, the sanitizer, persisted values |
 | `find_spec.lua` | the `/eic find` command |
 | `locale_spec.lua` | the string table and translation files |
+| `forever_spec.lua` | what differs in WoW: Forever (character names, rulesets, keyring, account bank, gear rows), each next to the Retail behavior it must leave alone |
 
 The rule of thumb: **when you add or change data-layer or display behavior, add a
 test.** New display text means a new key in `Locales/enUS.lua` — the suite fails until
@@ -151,6 +159,20 @@ this after a change to display or data behavior, and after every game patch:
       duplicates the section.
 - [ ] `/eic` opens the options panel and its Characters page draws; `/eic find <name>`
       prints a clickable result.
+
+WoW: Forever has no crafting ranks, reagent tiers, upgrade tracks or warband bank, so
+the crafted-gear and reagent checks don't apply there (a recipe shows a plain `Crafted
+items` total). Run the rest, plus:
+
+- [ ] Hover a piece of gear you own at one item level: the total with its places, and
+      no item-level row under it.
+- [ ] Put a key on the keyring and hover it: it counts under `bags`.
+- [ ] Log an alt on the same ruleset, then come back: its counts appear under its first
+      name, and the Characters page lists it by full name. An alt on another ruleset
+      shows only on the Characters page, tagged `(other ruleset)`.
+- [ ] Mail an item to that alt: it counts under the alt's name as soon as the send
+      goes through.
+- [ ] `/eic` shows no warband bank options.
 
 If your change goes deep into one area (mail, auctions, settings), exercise that area
 the same way: with the real window open, and with a tooltip up while you toggle things.

@@ -13,10 +13,15 @@ local addonName, ns = ...
 --
 --   ExactItemCountDB = {
 --     version = DB_VERSION,
+--     game = <nil | "forever">,                                    -- which game wrote it; nil is Retail
 --     addonVersion = <TOC version string>,                         -- write-only diagnostic, never read
---     warband = { scannedAt = <epoch>, items = <items> },          -- account bank: account-level
+--     warband = { scannedAt = <epoch>, items = <items> },          -- the account-wide bank: Retail's
+--                                                                  -- warband bank, Forever's account bank
 --     chars = {
---       ["Name-NormalizedRealm"] = {
+--       [<character key>] = {     -- "Name-NormalizedRealm" on Retail; on Forever the full
+--                                 -- name, "First Surname" (no realm exists there)
+--         ruleset  = <nil | number>,   -- Forever only: the ruleset this character was last
+--                                      -- seen on (see RulesetSignature); nil is "unknown"
 --         bags     = { scannedAt = <epoch>, items = <items> },
 --         bank     = { scannedAt = <epoch>, items = <items> },
 --         equipped = { scannedAt = <epoch>, items = <items> },     -- currently-worn gear/tools
@@ -40,8 +45,34 @@ local addonName, ns = ...
 -- session reads alts. `scannedAt` surfaces as the scan-age column of the settings layer's
 -- Characters panel.
 local DB_VERSION = 1
+
+-- Which game this is. Retail and WoW: Forever run these same files, and this flag is the
+-- only place the difference is decided. It never leaves this file: the other layers read
+-- the capability seams just below (what this game has), never the game itself. Forever's
+-- project constant is defined on that client only, so the numeric fallback keeps the test
+-- working where the constant is absent (Retail) or is ever renamed, and a client with no
+-- WOW_PROJECT_ID at all compares false.
+local IS_FOREVER = WOW_PROJECT_ID == (WOW_PROJECT_CAMELOT or 18)
+
+-- Capability seams for the presentation and settings layers:
+--   ns.SHARED_BANK          which account-wide bank the `warband` store holds: "warband"
+--                           (Retail) or "account" (Forever). Decides the suffix token's
+--                           wording and whether the warband-bank options exist.
+--   ns.ITEM_LEVEL_VARIANTS  whether one item can exist at several item levels (crafting
+--                           ranks, upgrade tracks). False on Forever, where a breakdown
+--                           of a single item-level row could only restate its lead line.
+ns.SHARED_BANK = IS_FOREVER and "account" or "warband"
+ns.ITEM_LEVEL_VARIANTS = not IS_FOREVER
+
+-- The `game` stamp a database written by this client carries. Character keys mean
+-- different things in the two games, so data stamped for the other one is rebuilt at
+-- load, exactly like a version mismatch.
+local DB_GAME = IS_FOREVER and "forever" or nil
+
 local db       -- ExactItemCountDB, set at ADDON_LOADED
-local charKey  -- "Name-NormalizedRealm"; resolved lazily (realm is unreliable before PLAYER_ENTERING_WORLD)
+local charKey  -- the current character's db.chars key; resolved lazily (see ResolveCharKey)
+local enteredWorld = false -- PLAYER_ENTERING_WORLD has fired at least once
+local myRuleset -- Forever: the current character's ruleset signature, read at login
 local bankOpen = false
 local ahOpen = false
 local mailOpen = false
@@ -66,6 +97,15 @@ local pendingCancels = {} -- [auctionID] = { id, link, ilvl, qty } stashed by th
 local BAG_IDS = {}
 for bagID = Enum.BagIndex.Backpack, Enum.BagIndex.ReagentBag do
 	BAG_IDS[#BAG_IDS + 1] = bagID
+end
+-- Forever has a keyring, and a key in it is as much "in the bags" as one in the
+-- backpack, so it joins the bag scan there. It is the one container in the list that is
+-- not a bag: its stacks read their item level from the link alone (see ScanContainers),
+-- so no item location is ever built for a keyring slot.
+local LINK_ILVL_BAGS = {}
+if IS_FOREVER and Enum.BagIndex.Keyring then
+	BAG_IDS[#BAG_IDS + 1] = Enum.BagIndex.Keyring
+	LINK_ILVL_BAGS[Enum.BagIndex.Keyring] = true
 end
 
 -- Equipped inventory slots: the standard gear slots (INVSLOT_FIRST_EQUIPPED..LAST, 1-19)
@@ -266,8 +306,12 @@ local function ScanContainers(bagIDs)
 			if info and info.itemID then
 				-- Effective item level for this exact stack. ItemLocation is the
 				-- reliable source for owned items; fall back to parsing the link.
-				scanLoc:SetBagAndSlot(bagID, slot)
-				local ilvl = GetCurrentItemLevel(scanLoc)
+				-- (The keyring skips the location read and goes straight to the link.)
+				local ilvl
+				if not LINK_ILVL_BAGS[bagID] then
+					scanLoc:SetBagAndSlot(bagID, slot)
+					ilvl = GetCurrentItemLevel(scanLoc)
+				end
 				if not ilvl and info.hyperlink then
 					ilvl = GetDetailedItemLevelInfo(info.hyperlink)
 				end
@@ -282,19 +326,44 @@ end
 -- The current character's "Name-NormalizedRealm" key, resolved lazily: the normalized
 -- realm is only reliable from PLAYER_ENTERING_WORLD on -- BAG_UPDATE_DELAYED can fire
 -- before that on login, so callers bail on nil and the PEW rescan covers them.
+--
+-- Forever has no realms (the realm functions return an empty string there, which would
+-- leave a dangling "Name-") and names a character by first name plus surname: UnitName's
+-- second return, absent on Retail. The key is the full name joined by the addon's own
+-- space, "First Surname". A surname is waited for like the realm is on Retail; from
+-- PLAYER_ENTERING_WORLD on, a character that still reports none is keyed by its first
+-- name alone rather than never being scanned (Blizzard's own name helpers treat the
+-- surname as optional the same way).
 local function ResolveCharKey()
 	if not charKey then
-		local name = UnitName("player")
-		local realm = GetNormalizedRealmName()
-		if name and realm then
-			charKey = name .. "-" .. realm
+		if IS_FOREVER then
+			local name, surname = UnitName("player")
+			if name and surname and surname ~= "" then
+				charKey = name .. " " .. surname
+			elseif name and enteredWorld then
+				charKey = name
+			end
+		else
+			local name = UnitName("player")
+			local realm = GetNormalizedRealmName()
+			if name and realm then
+				charKey = name .. "-" .. realm
+			end
 		end
 	end
 	return charKey
 end
 
+-- The display name of a db.chars key: what the location suffix and the chat search show
+-- for an alt. The realm is stripped on Retail and the surname on Forever, so same-named
+-- characters merge in display while their keys stay apart. Character names cannot
+-- contain "-" or a space, so the first segment is exact.
+local function DisplayName(key)
+	return key:match(IS_FOREVER and "^%S+" or "^[^-]+") or key
+end
+
 -- Settings-layer seam: marks the current character in the Characters panel and guards it
--- against deletion. nil before the realm is known.
+-- against deletion. nil before the key can be resolved.
 function ns.GetCharKey()
 	return ResolveCharKey()
 end
@@ -320,21 +389,81 @@ end
 -- cannot contain "-", so the split at the first hyphen is exact. Only ever RETURNS
 -- existing keys -- the send-crediting path relies on that (it never creates entries).
 -- The pairs() sweep is one pass over a tiny roster, once per send / COD header.
+--
+-- On Forever there is no realm to split off: the name is matched whole against the
+-- "First Surname" keys, under the same fold. The game also writes a full name with a
+-- hyphen ("First-Surname"), so a hyphen after the first name is read as the space the
+-- keys use. A first name alone matches nobody (first names are not unique; only the
+-- full name is), which keeps a send to a stranger sharing an alt's first name uncredited.
 local function KnownCharKey(who)
 	if not (db and type(who) == "string" and who ~= "") then return nil end
-	local name, realm = who:match("^([^-]+)%-(.+)$")
-	if name then
-		realm = realm:gsub("[%s%-']", "")
+	local target
+	if IS_FOREVER then
+		target = who:match("^%s*(.-)%s*$"):gsub("^([^%s%-]+)%-", "%1 ", 1)
 	else
-		name = who
-		realm = GetNormalizedRealmName()
-		if not realm then return nil end
+		local name, realm = who:match("^([^-]+)%-(.+)$")
+		if name then
+			realm = realm:gsub("[%s%-']", "")
+		else
+			name = who
+			realm = GetNormalizedRealmName()
+			if not realm then return nil end
+		end
+		target = name .. "-" .. realm
 	end
-	local target = ns.FoldCase(name .. "-" .. realm)
+	target = ns.FoldCase(target)
 	for key in pairs(db.chars) do
 		if ns.FoldCase(key) == target then return key end
 	end
 	return nil
+end
+
+-- A character's ruleset on Forever, as one small number, or nil when it cannot be read.
+-- Forever's rulesets are separate worlds for items (the game refuses mail between them),
+-- so an alt on another one is not an alt for counting purposes. No function names the
+-- active ruleset in game; what can be read is whether each ruleset's own game rule is
+-- on: PvP, RP, Hardcore. The three answers pack into a bitmask (0 is the Normal ruleset:
+-- all three off). Every piece is presence-checked and a missing one yields nil, not 0:
+-- a half-readable signature could make two characters on one ruleset look different and
+-- hide a real alt, while nil ("unknown") never hides anyone. Two rulesets that share
+-- all three answers read as one, which can only show an alt, never hide one.
+local function RulesetSignature()
+	if not IS_FOREVER then return nil end
+	local isActive = C_GameRules and C_GameRules.IsGameRuleActive
+	local rules = Enum.GameRule
+	if not (isActive and rules and rules.PvPRuleset and rules.RPRuleset and rules.HardcoreRuleset) then
+		return nil
+	end
+	return (isActive(rules.PvPRuleset) and 1 or 0)
+		+ (isActive(rules.RPRuleset) and 2 or 0)
+		+ (isActive(rules.HardcoreRuleset) and 4 or 0)
+end
+
+-- Reads the current character's ruleset and records it on its entry, at every
+-- PLAYER_ENTERING_WORLD: a character moved to another ruleset keeps its name, so the
+-- record follows it the next time it logs in. An unreadable signature leaves the stored
+-- one alone and switches this session's filtering off (myRuleset stays nil).
+local function RecordRuleset()
+	if not IS_FOREVER then return end
+	myRuleset = RulesetSignature()
+	local char = EnsureChar()
+	if char and myRuleset then
+		char.ruleset = myRuleset
+	end
+end
+
+-- Whether a stored character sits on a different ruleset than the current one. Both
+-- sides must be known: an entry without a record (never logged in since the record
+-- existed) and a session that could not read its own ruleset both answer false.
+local function OnOtherRuleset(char)
+	local theirs = char and char.ruleset
+	return myRuleset ~= nil and type(theirs) == "number" and theirs ~= myRuleset
+end
+
+-- Settings-layer seam: the Characters panel tags a character the counts leave out for
+-- this reason, so its absence from the tooltip is explained.
+function ns.IsOtherRuleset(key)
+	return OnOtherRuleset(db and db.chars[key])
 end
 
 local function ScanBags()
@@ -615,14 +744,14 @@ end
 -- `filter` is the display layer's source selection (nil = visit everything):
 --   { bags = bool, bank = bool, equipped = bool, mail = bool, warband = bool,
 --     alts = bool, altEquipped = bool,
---     hiddenChars = { ["Name-NormalizedRealm"] = true } }
+--     hiddenChars = { [<character key>] = true } }
 -- `equipped` gates only the current character's worn gear; `altEquipped` gates whether
 -- alts' worn gear folds into their per-alt number. `mail` likewise gates only the
 -- current character's mailbox: alts' mail rides their per-alt number unconditionally
 -- (like their bags and bank -- it is ordinary countable inventory, unlike worn gear, so
 -- there is no altMail switch). Falsy flags skip that store wholesale; hiddenChars skips
 -- individual alts and must be checked here -- the callback only ever sees the
--- realm-stripped display name, never the full key. Filtering at the iteration root is
+-- display name, never the full key. Filtering at the iteration root is
 -- what keeps "the total equals the sum of everything displayed" true by construction in
 -- every aggregate built on top.
 --
@@ -672,8 +801,11 @@ local function ForEachSourceStore(fn, filter)
 	if filter and not filter.alts then return end
 	local hidden = filter and filter.hiddenChars
 	local altKeys
-	for key in pairs(db.chars) do
-		if key ~= me and not (hidden and hidden[key]) then
+	for key, alt in pairs(db.chars) do
+		-- An alt on another Forever ruleset is skipped here, with or without a filter:
+		-- nothing it holds can reach this character, so it belongs in no aggregate at
+		-- all (owned or auction scope) rather than behind a display setting.
+		if key ~= me and not (hidden and hidden[key]) and not OnOtherRuleset(alt) then
 			altKeys = altKeys or {}
 			altKeys[#altKeys + 1] = key
 		end
@@ -681,10 +813,10 @@ local function ForEachSourceStore(fn, filter)
 	if altKeys then
 		table.sort(altKeys)
 		for _, key in ipairs(altKeys) do
-			-- Display name only; character names cannot contain "-", so the first
-			-- segment is exact. (Same-named alts on two realms merge -- accepted;
-			-- the key keeps the realm, so disambiguation can come later.)
-			local altName = key:match("^[^-]+") or key
+			-- Display name only. (Same-named alts merge -- two realms on Retail, two
+			-- surnames on Forever. Accepted; the key keeps the full name, so
+			-- disambiguation can come later.)
+			local altName = DisplayName(key)
 			local alt = db.chars[key]
 			if auctionsOnly then
 				if alt.auctions then fn(alt.auctions.items, nil, altName) end
@@ -941,12 +1073,17 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
 	if event == "ADDON_LOADED" then
 		-- Our own ADDON_LOADED is the earliest point the SavedVariable global is safe.
 		if arg1 ~= addonName then return end
-		if not (ExactItemCountDB and ExactItemCountDB.version == DB_VERSION and ExactItemCountDB.chars) then
+		if not (ExactItemCountDB and ExactItemCountDB.version == DB_VERSION and ExactItemCountDB.chars
+			and ExactItemCountDB.game == DB_GAME) then
 			-- Version mismatch (or first run): rebuild rather than migrate. Everything
 			-- dropped is a cache the scans reconstruct; settings are the one piece of real
 			-- user data, and InitSettings sanitizes any shape they arrive in, so carry them.
+			-- Data stamped for the other game takes the same path: its character keys have
+			-- another shape, and kept entries would count as phantom alts -- the current
+			-- character under its other-game key among them. (Unstamped data is Retail's,
+			-- which on Forever also covers what a build older than the stamp wrote there.)
 			local old = ExactItemCountDB
-			ExactItemCountDB = { version = DB_VERSION, chars = {} }
+			ExactItemCountDB = { version = DB_VERSION, game = DB_GAME, chars = {} }
 			if old and type(old.settings) == "table" then
 				ExactItemCountDB.settings = old.settings
 			end
@@ -980,6 +1117,8 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
 		if ns.InitSettings then ns.InitSettings(db) end
 		self:UnregisterEvent("ADDON_LOADED")
 	elseif event == "PLAYER_ENTERING_WORLD" then
+		enteredWorld = true
+		RecordRuleset()
 		ScanBags()
 		ScanEquipped()
 	elseif event == "BAG_UPDATE_DELAYED" then

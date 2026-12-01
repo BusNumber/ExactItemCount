@@ -1,4 +1,4 @@
--- Luacheck config for Exact Item Count (WoW retail addon).
+-- Luacheck config for Exact Item Count (a WoW addon for Retail and WoW: Forever).
 -- WoW's interpreter is Lua 5.1-based; only globals listed below are legal —
 -- anything else flagged as "undefined" is a typo'd API name or a leaked local.
 std = "lua51"
@@ -30,6 +30,7 @@ read_globals = {
 	"C_AuctionHouse",
 	"C_Bank",
 	"C_Container",
+	"C_GameRules",            -- IsGameRuleActive: which WoW: Forever ruleset this is
 	"C_Intl",                 -- FoldCase: UTF-8 case folding (12.1.5+)
 	"C_Item",
 	"C_Mail",
@@ -67,10 +68,12 @@ read_globals = {
 	"IsControlKeyDown",
 	"IsShiftKeyDown",
 
-	-- character / realm / client language
+	-- character / realm / client language / which game
 	"GetLocale",              -- the client's language, read once by Locale.lua
 	"GetNormalizedRealmName",
 	"UnitName",
+	"WOW_PROJECT_ID",         -- the running game; WOW_PROJECT_CAMELOT is WoW: Forever's
+	"WOW_PROJECT_CAMELOT",    -- value for it, defined on that client only
 
 	-- equipped inventory (legacy globals, still current)
 	"GetInventoryItemID",

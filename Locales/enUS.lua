@@ -38,6 +38,7 @@ L["LEAD_CRAFTED"] = "Crafted items"
 L["SUFFIX_BAGS"]       = "bags %d"
 L["SUFFIX_BANK"]       = "bank %d"
 L["SUFFIX_WARBAND"]    = "warband %d"
+L["SUFFIX_ACCOUNT"]    = "account %d"   -- WoW: Forever's account bank, shown where "warband" is in Retail
 L["SUFFIX_BANKS"]      = "banks %d"     -- bank + warband bank merged into one token
 L["SUFFIX_EQUIPPED"]   = "equipped %d"
 L["SUFFIX_MAIL"]       = "mail %d"
@@ -131,6 +132,7 @@ L["FOOTER_VERSION"] = "Version %s"
 L["CHAR_TITLE"]   = "Characters" -- the page's heading and its name in the options list
 L["CHAR_HINT"]    = "The eye hides a character's items from the counts your other characters see. A character always counts its own bags and bank, and its data stays cached. Deleting removes the stored data; a deleted character is scanned again the next time it logs in with this addon."
 L["CHAR_CURRENT"] = "(current)" -- tag after the logged-in character's name
+L["CHAR_OTHER_RULESET"] = "(other ruleset)" -- WoW: Forever: tag after a character whose items don't count here
 
 -- One row's scan ages, "bags 2h ago · bank never · ...". Each %s is one of the AGO_
 -- strings below, in the order bags, bank, mail, auctions.
@@ -147,6 +149,7 @@ L["CHAR_HIDDEN_TIP"]   = "This character's items are excluded from the counts yo
 L["CHAR_SHOWN_TITLE"]  = "Shown on other characters"
 L["CHAR_SHOWN_TIP"]    = "This character's items count in the tooltips your other characters see. (A character always counts its own bags and bank.) Click to hide."
 
--- Confirmation prompt for the delete button; %s is the character's Name-Realm. Its
--- buttons use the game's own Delete / Cancel text.
+-- Confirmation prompt for the delete button; %s is the character as the page lists it
+-- (Name-Realm, or first name and surname in WoW: Forever). Its buttons use the game's
+-- own Delete / Cancel text.
 L["POPUP_DELETE_CHAR"] = "Delete stored item counts for %s?"

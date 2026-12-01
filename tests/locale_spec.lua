@@ -609,8 +609,49 @@ test("locale_translation_reaches_every_displayed_string", function()
 	-- The one string handed to the game at file load, before the choice applied.
 	assertEq(_G.StaticPopupDialogs.EXACTITEMCOUNT_DELETE_CHAR.text, P.POPUP_DELETE_CHAR)
 
-	-- ---- and the three batteries together touched the whole table: a key they never
-	-- read is a string this test cannot vouch for.
+	-- ---- the two strings only WoW: Forever shows: the account-bank token and the
+	-- Characters page's tag for a character on another ruleset. A second, equally
+	-- letter-free world in that game (own character "11 22": bank 1, account bank 3;
+	-- alt "33 44" on another ruleset), reading through the same stand-in so its reads
+	-- land in the same `used` set. This replaces the stub world: nothing below may
+	-- look back at the first one.
+	local P2 = {}
+	local _, S2 = loadAddon({
+		setup = function(world)
+			world.forever()
+			world.charName, world.surname = "11", "22"
+			world.gameRules[214] = true -- Enum.GameRule.RPRuleset in the stub world
+			world.setTime(NOW)
+			world.metadata = { Version = "9.9.9", ["X-Donate"] = "https://1.2/3" }
+		end,
+		db = function(world)
+			world.defineItem(301, { name = "3001" })
+			local alt = H.charStore({ bags = H.dbItems({ { id = 301, count = 2 } }) })
+			alt.ruleset = 0
+			return H.db({
+				game = "forever",
+				chars = {
+					["11 22"] = H.charStore({ bank = H.dbItems({ { id = 301, count = 1 } }) }),
+					["33 44"] = alt,
+				},
+				warband = H.dbItems({ { id = 301, count = 3 } }),
+				settings = { locale = "xxXX" },
+			})
+		end,
+		locale = standInLocale("xxXX", P2, used),
+	})
+	assertEq(hover({ id = 301 }, "account bank")[2], P2.LEAD_TOTAL .. ": 4 ("
+		.. P2.SUFFIX_BANK:format(1) .. DOT .. P2.SUFFIX_ACCOUNT:format(3) .. ")")
+	fireAll("OnShow")
+	local tagged = false
+	for _, text in ipairs(S2.ui) do
+		assertNoEnglish(text, "options panel in Forever")
+		tagged = tagged or H.strip(text) == "33 44 " .. P2.CHAR_OTHER_RULESET
+	end
+	assertTrue(tagged, "the other-ruleset tag is translated")
+
+	-- ---- and the batteries together touched the whole table: a key they never read is
+	-- a string this test cannot vouch for.
 	for _, key in ipairs(sortedKeys(P)) do
 		assertTrue(used[key], key .. " was never read: extend this test to display it")
 	end
