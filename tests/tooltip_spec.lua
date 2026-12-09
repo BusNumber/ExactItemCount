@@ -369,6 +369,101 @@ test("quality_request_load_once_per_rejected_id", function()
 	assertEq(S.calls.requestLoad, { lCold })
 end)
 
+test("quality_hovered_item_is_always_a_member", function()
+	-- The hovered item's tier comes from the link in hand. Its stored entry may carry no
+	-- link at all, and the item by itself may not say its tier (here only the hovered
+	-- link does): it still belongs to its own total.
+	local lHover
+	loadAddon({ noPEW = true, db = function(S)
+		S.defineItem(201, { name = "Rousing Fiber" })
+		lHover = S.link(201, "h", { reagent = 1 })
+		return H.db({ chars = { [H.OWN] = H.charStore({
+			bags = H.dbItems({ { id = 201, count = 3 } }), -- stored without a link
+		}) } })
+	end })
+	local tip = H.hover({ id = 201, hyperlink = lHover })
+	H.assertSectionInvariant(tip)
+	assertEq(H.plainLines(tip), {
+		" ",
+		"Total items owned: 3 (bags 3)",
+		"  {Professions-ChatIcon-Quality-12-Tier1}: 3 (bags 3)",
+	})
+end)
+
+test("quality_linkless_sibling_joins_and_plain_namesake_stays_out", function()
+	-- A sibling tier stored with no link resolves its tier from the item itself and
+	-- joins. An unrelated item of the same name has no tier however it is asked, so it
+	-- still contributes nothing -- and nothing is requested for either (a linkless id
+	-- matched by name is already in the item cache).
+	local lS
+	local _, S = loadAddon({ noPEW = true, db = function(S)
+		S.defineItem(201, { name = "Rousing Fiber", reagent = 1 })
+		S.defineItem(202, { name = "Rousing Fiber", reagent = 2 })
+		S.defineItem(203, { name = "Rousing Fiber" })
+		lS = S.link(201, "s")
+		return H.db({ chars = {
+			[H.OWN] = H.charStore({ bags = H.dbItems({ { id = 201, count = 3, link = lS } }) }),
+			["Liara-RealmA"] = H.charStore({ bags = H.dbItems({
+				{ id = 202, count = 5 }, { id = 203, count = 9 },
+			}) }),
+		} })
+	end })
+	local tip = H.hover({ id = 201, hyperlink = lS })
+	H.assertSectionInvariant(tip)
+	assertEq(H.plainLines(tip), {
+		" ",
+		"Total items owned: 8 (bags 3" .. DOT .. "Liara 5)",
+		"  {Professions-ChatIcon-Quality-12-Tier2}: 5 (Liara 5)",
+		"  {Professions-ChatIcon-Quality-12-Tier1}: 3 (bags 3)",
+	})
+	assertEq(S.calls.requestLoad, {})
+end)
+
+test("quality_hover_without_a_link_still_joins_its_tiers", function()
+	-- Tooltip data that names only the item: its tier is read from the item itself, so
+	-- the section is the same one the full link gets.
+	loadAddon({ noPEW = true, db = qualityDB })
+	local tip = H.hover({ id = 201 })
+	H.assertSectionInvariant(tip)
+	assertEq(H.plainLines(tip), {
+		" ",
+		"Total items owned: 10 (bags 3" .. DOT .. "warband 2" .. DOT .. "Liara 5)",
+		"  {Professions-ChatIcon-Quality-12-Tier2}: 5 (Liara 5)",
+		"  {Professions-ChatIcon-Quality-12-Tier1}: 5 (bags 3" .. DOT .. "warband 2)",
+	})
+	assertEq(H.plainLines(H.hover({ id = 201, hyperlink = qLink })), H.plainLines(tip))
+end)
+
+test("quality_real_shaped_cold_siblings_join_or_are_asked_to_load", function()
+	-- Real quality links carry the tier icon inside the brackets. Two siblings whose
+	-- item data is not loaded are known only by such links: one link resolves its tier
+	-- and joins; the other cannot, so it is left out and asked to load -- which only
+	-- happens because its name, read past the icon markup, matched in the first place.
+	local lS, lCold
+	local _, S = loadAddon({ noPEW = true, db = function(S)
+		S.defineItem(201, { name = "Rousing Fiber", reagent = 1 })
+		lS = S.qualityLink(201, "s", 1)
+		lCold = S.qualityLink(204, "c", 2, { name = "Rousing Fiber" })
+		return H.db({ chars = {
+			[H.OWN] = H.charStore({ bags = H.dbItems({ { id = 201, count = 3, link = lS } }) }),
+			["Liara-RealmA"] = H.charStore({ bags = H.dbItems({
+				{ id = 202, count = 5,
+					link = S.qualityLink(202, "g", 2, { name = "Rousing Fiber", reagent = 2 }) },
+				{ id = 204, count = 9, link = lCold },
+			}) }),
+		} })
+	end })
+	local tip = H.hover({ id = 201, hyperlink = lS })
+	H.assertSectionInvariant(tip)
+	assertEq(H.plainLines(tip), {
+		" ",
+		"Total items owned: 8 (bags 3" .. DOT .. "Liara 5)",
+		"  {Professions-ChatIcon-Quality-12-Tier2}: 5 (Liara 5)",
+		"  {Professions-ChatIcon-Quality-12-Tier1}: 3 (bags 3)",
+	})
+	assertEq(S.calls.requestLoad, { lCold })
+end)
+
 test("quality_zero_total_collapse_and_hidezero", function()
 	local lS
 	local ns = loadAddon({ noPEW = true, db = function(S)
@@ -692,6 +787,27 @@ test("auction_hovered_row_borrows_track_badge", function()
 	assertTrue(tip.lines[6]:find("|cffffd100", 1, true) == nil, "the other listed row stays unmarked")
 end)
 
+test("auction_linkless_gear_row_takes_its_star_from_the_hovered_link", function()
+	-- A gear listing scanned with no hyperlink has no link of its own to read a rank
+	-- from. Its row matches the hovered item level, so the hovered link supplies the
+	-- star -- whatever the item cache could say about the bare item.
+	local _, S = loadAddon({ setup = function(S)
+		S.defineItem(101, { name = "Forged Chest", equipLoc = "INVTYPE_CHEST" })
+	end })
+	local lR5 = S.link(101, "r5", { ilvl = 658, crafted = 5 })
+	S.fire("AUCTION_HOUSE_SHOW")
+	S.ownedAuctions = { { itemKey = { itemID = 101, itemLevel = 658 }, quantity = 1, status = 0 } }
+	S.fire("OWNED_AUCTIONS_UPDATED")
+	local tip = H.hover({ id = 101, hyperlink = lR5 })
+	H.assertSectionInvariant(tip)
+	assertEq(H.plainLines(tip), {
+		" ",
+		"Total items owned: 0",
+		"On auction: 1",
+		"  658 {Professions-ChatIcon-Quality-Tier5}: 1",
+	})
+end)
+
 test("auction_zero_renders_no_line", function()
 	local ns = loadAddon({ noPEW = true, db = function(S)
 		S.defineItem(301, { name = "Acorn" })
@@ -816,6 +932,166 @@ test("auction_quality_tiers_join_in_section", function()
 		assertTrue(raw:find("|cffffd100", 1, true) == nil,
 			"no synthetic marked row for the unlisted hovered tier")
 	end
+end)
+
+test("auction_linkless_tiers_join_in_section", function()
+	-- Listed stacks stored with no link at all (the game supplies none for them): each
+	-- tier still resolves, from the item itself, so hovering either tier shows both.
+	local lS, lG
+	loadAddon({ noPEW = true, db = function(S)
+		S.defineItem(201, { name = "Rousing Fiber", reagent = 1 })
+		S.defineItem(202, { name = "Rousing Fiber", reagent = 2 })
+		lS, lG = S.link(201, "s"), S.link(202, "g")
+		return H.db({ chars = { [H.OWN] = H.charStore({ auctions = H.dbItems({
+			{ id = 201, count = 3 }, { id = 202, count = 5 },
+		}) }) } })
+	end })
+	for _, link in ipairs({ lS, lG }) do
+		local tip = H.hover({ id = link == lS and 201 or 202, hyperlink = link })
+		H.assertSectionInvariant(tip)
+		assertEq(H.plainLines(tip), {
+			" ",
+			"Total items owned: 0",
+			"On auction: 8",
+			"  {Professions-ChatIcon-Quality-12-Tier2}: 5",
+			"  {Professions-ChatIcon-Quality-12-Tier1}: 3",
+		})
+	end
+end)
+
+test("auction_listed_stack_in_its_key_item_level_group_joins_the_other_tier", function()
+	-- The gold tier scanned the way a live client lists a stack: no link, and the count
+	-- kept under the item level its key carries. That level never shows: hovering either
+	-- tier gives the listing one tier row, and it is gone once its time is up.
+	local _, S = loadAddon({ setup = function(S)
+		S.defineItem(201, { name = "Rousing Fiber", reagent = 1, ilvl = 23 })
+		S.defineItem(202, { name = "Rousing Fiber", reagent = 2, ilvl = 23 })
+	end })
+	S.fire("AUCTION_HOUSE_SHOW")
+	S.ownedAuctions = { {
+		itemKey = { itemLevel = 23, itemSuffix = 0, itemID = 202, battlePetSpeciesID = 0 },
+		timeLeftSeconds = 86294, quantity = 10, status = 0, auctionID = 1,
+	} }
+	S.fire("OWNED_AUCTIONS_UPDATED")
+	local function lines(id)
+		local tip = H.hover({ id = id, hyperlink = S.qualityLink(id, "h", id - 200) })
+		H.assertSectionInvariant(tip)
+		return H.plainLines(tip)
+	end
+	for _, id in ipairs({ 201, 202 }) do
+		assertEq(lines(id), {
+			" ",
+			"Total items owned: 0",
+			"On auction: 10",
+			"  {Professions-ChatIcon-Quality-12-Tier2}: 10",
+		})
+	end
+	S.advance(86294)
+	for _, id in ipairs({ 201, 202 }) do
+		assertEq(lines(id), { " ", "Total items owned: 0" })
+	end
+end)
+
+-- Listings with end times (the clock starts at 1000): own Forged Chest 1@658 ending at
+-- 1500 and 1@645 ending at 3000, alt Liara 2@645 ending at 2000; own bags hold 2@645.
+local endLink
+local function endingAuctionDB(S)
+	S.defineItem(101, { name = "Forged Chest", equipLoc = "INVTYPE_CHEST" })
+	local l658 = S.link(101, "r5", { ilvl = 658, crafted = 5 })
+	local l645 = S.link(101, "r4", { ilvl = 645, crafted = 4 })
+	endLink = l645
+	return H.db({ chars = {
+		[H.OWN] = H.charStore({
+			bags = H.dbItems({ { id = 101, count = 2, ilvl = 645, link = l645 } }),
+			auctions = H.dbItems({
+				{ id = 101, count = 1, ilvl = 658, link = l658, endsAt = 1500 },
+				{ id = 101, count = 1, ilvl = 645, link = l645, endsAt = 3000 },
+			}),
+		}),
+		["Liara-RealmA"] = H.charStore({
+			auctions = H.dbItems({ { id = 101, count = 2, ilvl = 645, link = l645, endsAt = 2000 } }),
+		}),
+	} })
+end
+
+local function onAuctionCount(tip)
+	for _, line in ipairs(H.plainLines(tip)) do
+		local n = line:match("^On auction: (%d+)")
+		if n then return tonumber(n) end
+	end
+	return nil
+end
+
+test("auction_section_holds_invariants_while_listings_run_out", function()
+	-- A listing leaves the block at its end time. At every instant on the way the lead
+	-- equals its rows and every suffix sums, with alts' listings in or out; the owned
+	-- total is never touched; and once nothing is left the block is gone.
+	local ns, S = loadAddon({ noPEW = true, db = endingAuctionDB })
+	local s = ns.GetSettings()
+	-- { time, On auction with alts, On auction without }
+	for _, c in ipairs({ { 1000, 4, 2 }, { 1499, 4, 2 }, { 1500, 3, 1 }, { 2000, 1, 1 },
+		{ 2999, 1, 1 }, { 3000, nil, nil } }) do
+		S.setTime(c[1])
+		for _, alts in ipairs({ true, false }) do
+			s.altAuctions = alts
+			local tip = H.hover({ id = 101, hyperlink = endLink })
+			assertEq(H.assertSectionInvariant(tip), 2, "the owned total at " .. c[1])
+			assertEq(onAuctionCount(tip), alts and c[2] or c[3],
+				"On auction at " .. c[1] .. (alts and " with alts" or " own only"))
+		end
+	end
+	-- Between two ends, word for word: the 658 listing is gone, the rest stands.
+	S.setTime(1500)
+	s.altAuctions = true
+	assertEq(H.plainLines(H.hover({ id = 101, hyperlink = endLink })), {
+		" ",
+		"Total items owned: 2 (bags 2)",
+		"  645 {Professions-ChatIcon-Quality-Tier4}: 2 (bags 2)",
+		"On auction: 3 (yours 1" .. DOT .. "Liara 2)",
+		"  645 {Professions-ChatIcon-Quality-Tier4}: 3 (yours 1" .. DOT .. "Liara 2)",
+	})
+	-- A hidden alt stays out, running listings or not.
+	s.hiddenChars = { ["Liara-RealmA"] = true }
+	assertEq(onAuctionCount(H.hover({ id = 101, hyperlink = endLink })), 1)
+end)
+
+test("auction_ended_tier_row_leaves_without_a_synthetic_row", function()
+	local lS
+	local ns, S = loadAddon({ noPEW = true, db = function(S)
+		S.defineItem(201, { name = "Rousing Fiber", reagent = 1 })
+		S.defineItem(202, { name = "Rousing Fiber", reagent = 2 })
+		lS = S.link(201, "s")
+		return H.db({ chars = { [H.OWN] = H.charStore({ auctions = H.dbItems({
+			{ id = 201, count = 3, link = lS, endsAt = 1500 },
+			{ id = 202, count = 5, link = S.link(202, "g"), endsAt = 3000 },
+		}) }) } })
+	end })
+	local function lines()
+		local tip = H.hover({ id = 201, hyperlink = lS })
+		if #tip.lines > 0 then H.assertSectionInvariant(tip) end
+		return H.plainLines(tip)
+	end
+	assertEq(lines(), {
+		" ",
+		"Total items owned: 0",
+		"On auction: 8",
+		"  {Professions-ChatIcon-Quality-12-Tier2}: 5",
+		"  {Professions-ChatIcon-Quality-12-Tier1}: 3",
+	})
+	-- The hovered silver tier's listing ran out: its row is gone, not left at zero.
+	S.setTime(1500)
+	assertEq(lines(), {
+		" ",
+		"Total items owned: 0",
+		"On auction: 5",
+		"  {Professions-ChatIcon-Quality-12-Tier2}: 5",
+	})
+	-- Everything ran out: the block is gone, and with hide-at-zero nothing is left at
+	-- all, not even the spacer.
+	S.setTime(3000)
+	assertEq(lines(), { " ", "Total items owned: 0" })
+	ns.GetSettings().hideZero = true
+	assertEq(lines(), {})
 end)
 
 test("auction_order_with_recipe_product", function()
@@ -1105,6 +1381,22 @@ test("suffix_and_rows_modifier_gated", function()
 	S.keys.ALT = true
 	tip = H.hover({ id = 201, hyperlink = qLink })
 	assertEq(#tip.lines, 4, "breakdown rows appear while held")
+end)
+
+test("modifier_setting_names_the_key_that_is_read", function()
+	-- Alt, Ctrl or Shift: only the key the setting names opens a "while held" source.
+	local ns, S = loadAddon({ noPEW = true, db = suffixDB })
+	local s = ns.GetSettings()
+	s.bankMode = "modifier" -- the bank holds 2 of the world's 18
+	for _, mod in ipairs({ "ALT", "CTRL", "SHIFT" }) do
+		s.modifier = mod
+		for _, key in ipairs({ "ALT", "CTRL", "SHIFT" }) do
+			S.keys.ALT, S.keys.CTRL, S.keys.SHIFT = false, false, false
+			S.keys[key] = true
+			local total = H.assertSectionInvariant(H.hover({ id = 301 }))
+			assertEq(total, key == mod and 18 or 16, mod .. " chosen, " .. key .. " held")
+		end
+	end
 end)
 
 test("nil_settings_renders_full_default_display", function()

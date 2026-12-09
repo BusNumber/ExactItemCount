@@ -5,7 +5,9 @@ local addonName, ns = ...
 --     total  = <number>,                                   -- sum across every item-level group
 --     link   = <representative hyperlink>,                 -- any stack of this item (for name/quality lookups)
 --     groups = { [ilvl] = { count = <number>, link = <representative hyperlink>,
---                           track = <nil | { name, step, max }> },                -- upgrade track, gear only
+--                           track = <nil | { name, step, max }>,                  -- upgrade track, gear only
+--                           endsAt = <nil | epoch> },    -- auction snapshots only: when the last
+--                                                        -- listing in this group runs out
 --                ... },
 --   }
 -- Grouping by item level is what separates crafting ranks: for crafted gear the
@@ -25,7 +27,10 @@ local addonName, ns = ...
 --         bags     = { scannedAt = <epoch>, items = <items> },
 --         bank     = { scannedAt = <epoch>, items = <items> },
 --         equipped = { scannedAt = <epoch>, items = <items> },     -- currently-worn gear/tools
---         auctions = { scannedAt = <epoch>, items = <items> },     -- active AH listings
+--         auctions = { scannedAt = <epoch>, items = <items>,       -- active AH listings
+--                      firstEnd = <nil | epoch> },    -- the earliest group endsAt in it; listings
+--                                                     -- past their end are skipped at read time
+--                                                     -- (see LiveListings), never removed here
 --         mail     = { scannedAt = <epoch>, items = <items> },     -- inbox snapshot (taken at the mailbox)
 --         mailPending = { { sentAt = <epoch>, items = <items> }, ... },
 --                               -- optimistic in-transit credits: appended by the SENDING
@@ -142,7 +147,9 @@ local QueryOwnedAuctions      = C_AuctionHouse and C_AuctionHouse.QueryOwnedAuct
 local GetOwnedAuctions        = C_AuctionHouse and C_AuctionHouse.GetOwnedAuctions
 local HasFullOwnedAuctionResults = C_AuctionHouse and C_AuctionHouse.HasFullOwnedAuctionResults
 local GetAuctionInfoByID      = C_AuctionHouse and C_AuctionHouse.GetAuctionInfoByID
-local CheckInbox              = CheckInbox            -- globals; the mail API was never C_-namespaced
+local GetItemKeySampleLink    = C_AuctionHouse and C_AuctionHouse.GetItemKeySampleLink
+local GetTimeLeftBandInfo     = C_AuctionHouse and C_AuctionHouse.GetTimeLeftBandInfo
+local CheckInbox             = CheckInbox            -- globals; the mail API was never C_-namespaced
 local GetInboxNumItems        = GetInboxNumItems
 local GetInboxHeaderInfo      = GetInboxHeaderInfo
 local GetInboxItem            = GetInboxItem
@@ -152,7 +159,7 @@ local GetSendMailItemLink     = GetSendMailItemLink
 local CanCheckInbox           = C_Mail and C_Mail.CanCheckInbox
 local GetInboxItemTooltip     = C_TooltipInfo and C_TooltipInfo.GetInboxItem
 local GetSendMailItemTooltip  = C_TooltipInfo and C_TooltipInfo.GetSendMailItem
-local FoldCase                = C_Intl and C_Intl.FoldCase -- 12.1.5+: UTF-8 case folding
+local FoldCase                = C_Intl.FoldCase -- 12.1.5+: UTF-8 case folding
 
 -- Non-active listings (sold, awaiting collection) are excluded from the auction scan:
 -- the item is gone, its proceeds arrive as gold via mail. An absent status field must
@@ -176,6 +183,12 @@ local MAX_MAIL_SEND    = ATTACHMENTS_MAX_SEND or 12
 -- Optimistic send credits older than this describe mail the game guarantees has moved
 -- (auto-return happens at 30 days); a day of slack avoids clock-skew edge cases.
 local MAIL_PENDING_SECONDS = 31 * 24 * 60 * 60
+
+-- The longest listing either game offers: 48 hours on Retail (WoW: Forever stops at 24).
+-- A listings snapshot older than this holds nothing that can still be listed, whatever
+-- end times it recorded. Raising it is safe; a game that offered a longer listing than
+-- this would have its live listings dropped early.
+local LISTING_MAX_SECONDS = 48 * 60 * 60
 
 -- "Gear" is decided by equip location (4th return of GetItemInfoInstant), never by item
 -- class: profession tools and accessories are item class 19 (Profession), not
@@ -201,10 +214,10 @@ end
 -- The one case-fold rule, shared by the chat search and the mail-recipient match so the
 -- two can never disagree on which letters are "the same". C_Intl.FoldCase folds all of
 -- UTF-8 (locale-independent, callable from tainted code); string.lower is the fallback
--- when the API is absent or returns nothing (it is documented MayReturnNothing), and
--- folds ASCII only.
+-- when the call returns nothing (it is documented MayReturnNothing), and folds ASCII
+-- only.
 function ns.FoldCase(s)
-	return (FoldCase and FoldCase(s)) or s:lower()
+	return FoldCase(s) or s:lower()
 end
 
 -- Upgrade-track tooltip line ("Upgrade Level: Hero 1/6"). There is no structured API for
@@ -440,9 +453,14 @@ local function RulesetSignature()
 end
 
 -- Reads the current character's ruleset and records it on its entry, at every
--- PLAYER_ENTERING_WORLD: a character moved to another ruleset keeps its name, so the
--- record follows it the next time it logs in. An unreadable signature leaves the stored
--- one alone and switches this session's filtering off (myRuleset stays nil).
+-- PLAYER_ENTERING_WORLD and again whenever the game reports that its rules changed: a
+-- character moved to another ruleset keeps its name, so the record follows it the next
+-- time it logs in, and rules that only become readable after login correct a first read
+-- that came too early (all three rules off reads as the Normal ruleset, which would
+-- leave out every alt on the real one). An unreadable signature leaves the stored one
+-- alone and switches this session's filtering off (myRuleset stays nil). Safe at any
+-- moment: before the saved data has loaded, or while the character's key cannot be
+-- resolved yet, nothing is written.
 local function RecordRuleset()
 	if not IS_FOREVER then return end
 	myRuleset = RulesetSignature()
@@ -530,16 +548,61 @@ local function ScanEquipped()
 	char.equipped = { scannedAt = time(), items = items }
 end
 
+-- An item's plain hyperlink from the session's item cache; nil until the item's data has
+-- loaded.
+local function CachedLink(id)
+	if not GetItemInfo then return nil end
+	local _, link = GetItemInfo(id)
+	return link
+end
+
+-- A stand-in representative link for a listing the game supplied no hyperlink for: a
+-- sample link for its item key when the auction house has one in hand, else the item
+-- cache's. Observed in game, the auction house has none for a listed stack of materials,
+-- searched for or not, so the cache's link is the one that normally answers. Both
+-- describe the item, not this listing. nil when neither answers.
+local function BorrowedListingLink(auction, id)
+	return (GetItemKeySampleLink and auction.itemKey and GetItemKeySampleLink(auction.itemKey))
+		or CachedLink(id)
+end
+
+-- How long a listing still has to run, in seconds, or nil when the game does not say.
+-- The exact figure when it is given; otherwise the upper bound of the listing's coarse
+-- time-left band, so the estimate can only run long. Zero, a negative and anything that
+-- is not a number count as unknown: an unknown listing is kept, never dropped.
+local function ListingTimeLeft(auction)
+	local left = auction.timeLeftSeconds
+	if not (type(left) == "number" and left > 0) then
+		left = nil
+		if auction.timeLeft ~= nil and GetTimeLeftBandInfo then
+			local _, bandMax = GetTimeLeftBandInfo(auction.timeLeft)
+			left = bandMax
+		end
+	end
+	if type(left) == "number" and left > 0 then return left end
+	return nil
+end
+
 -- The character's active auction listings. Readable only while the AH is open, so the
 -- scan follows the bank's never-wipe philosophy: the snapshot swaps only when a real,
 -- complete owned-auctions result set is in hand -- a nil list (nothing fetched yet) or a
 -- partial page keeps the stored snapshot, while a genuinely empty list is a real result
 -- (everything sold/cancelled/collected) and legitimately swaps in an empty snapshot.
 -- Listings carry no ItemLocation and no readable tooltip data, so ilvl comes from the
--- itemKey (0 for commodities) with the link as fallback, and the upgrade track is left
--- unrecorded (nil fetchTip) -- a listed stack renders the trackless "ilvl X:" row form.
--- A commodity listing can arrive with no itemLink at all: the nil link is stored as is,
--- and the quality join's all-or-nothing rule absorbs a tier that cannot resolve.
+-- itemKey, with the listing's own link as fallback when the key has no level, and the
+-- upgrade track is left unrecorded (nil fetchTip) -- a listed piece of gear renders the
+-- trackless "ilvl X:" row form. A stack of materials has a level on its key too (observed
+-- in game: 23 on a herb). Nothing shows it, since only gear is broken down by item
+-- level: for a stack the group is merely where the count is kept.
+-- A listed stack of materials normally arrives with no itemLink at all. Such an item
+-- gets a borrowed link (BorrowedListingLink) as its entry's representative, so its name
+-- and tier resolve and the chat search can print it; when none can be had the nil is
+-- stored as is, and every reader tolerates it. A borrowed link never becomes a group's
+-- link and never decides an item level: it describes the item, not this listing, and on
+-- a gear row it would shadow the hovered link the row otherwise reads its rank from.
+-- Each group also records when the last of its listings runs out (endsAt), from the
+-- time left the game reports per listing; a group holding a listing of unknown time left
+-- records none. LiveListings applies those at read time.
 -- The owned-listings query sent when the AH opens can be throttled away by the server.
 -- The snapshot is then stale, never wrong, and the next owned-auctions update heals it.
 local function ScanAuctions()
@@ -548,7 +611,11 @@ local function ScanAuctions()
 	local list = GetOwnedAuctions and GetOwnedAuctions()
 	if not list then return end
 	if HasFullOwnedAuctionResults and not HasFullOwnedAuctionResults() then return end
+	local now = time()
 	local items = {}
+	local linkless = {} -- [itemID] = one of its listings that came without a hyperlink
+	local lasts = {}    -- [group] = the latest time left among its listings, or false once
+	                    -- one of them is unknown
 	for _, auction in ipairs(list) do
 		local id = auction.itemKey and auction.itemKey.itemID
 		if id and (auction.status == nil or auction.status == AUCTION_STATUS_ACTIVE) then
@@ -557,10 +624,32 @@ local function ScanAuctions()
 			if not (ilvl and ilvl > 0) and link then
 				ilvl = GetDetailedItemLevelInfo(link)
 			end
-			RecordStack(items, id, auction.quantity or 1, link, ilvl or 0, nil)
+			ilvl = ilvl or 0
+			RecordStack(items, id, auction.quantity or 1, link, ilvl, nil)
+			if not link and not linkless[id] then linkless[id] = auction end
+
+			local group = items[id].groups[ilvl]
+			local left = ListingTimeLeft(auction)
+			local last = lasts[group]
+			if not left then
+				lasts[group] = false
+			elseif last == nil or (last and left > last) then
+				lasts[group] = left
+			end
 		end
 	end
-	char.auctions = { scannedAt = time(), items = items }
+	for id, auction in pairs(linkless) do
+		local entry = items[id]
+		if not entry.link then entry.link = BorrowedListingLink(auction, id) end
+	end
+	local firstEnd
+	for group, left in pairs(lasts) do
+		if left then
+			group.endsAt = now + left
+			if not firstEnd or group.endsAt < firstEnd then firstEnd = group.endsAt end
+		end
+	end
+	char.auctions = { scannedAt = now, items = items, firstEnd = firstEnd }
 end
 
 -- The inbox downloads to the client in pages: GetInboxNumItems() returns (numItems,
@@ -591,6 +680,42 @@ local function FreshPending(batch, now)
 		and type(batch.items) == "table"
 end
 
+-- The listings of one auctions snapshot that can still be running at `now`, as an items
+-- table, or nil when the snapshot has nothing to hand out. A listing past its end time
+-- has sold or come back by mail; either way it is no longer listed. Cheapest case first:
+--   * the snapshot is older than the longest listing the game offers: nothing in it is
+--     listed any more. This cap overrides every recorded end time, and it is what
+--     retires a snapshot that recorded none;
+--   * nothing has run out yet: the stored table itself, untouched;
+--   * otherwise a fresh table holding only the groups still running, each entry's total
+--     recomputed from them and an entry with none left out, so every reader sees totals
+--     that equal their groups, as in any other store.
+-- A group with no recorded end stays until the cap. The stored snapshot is never
+-- modified: the rule is applied at read time, like FreshPending's, and the next scan
+-- replaces the snapshot whole. The shape checks defend against hand-edited
+-- SavedVariables; a scan time that is not a number skips the cap.
+local function LiveListings(store, now)
+	local items = store.items
+	if type(items) ~= "table" then return nil end
+	local scannedAt = store.scannedAt
+	if type(scannedAt) == "number" and now - scannedAt >= LISTING_MAX_SECONDS then return nil end
+	local firstEnd = store.firstEnd
+	if type(firstEnd) ~= "number" or now < firstEnd then return items end
+	local live = {}
+	for id, entry in pairs(items) do
+		local kept
+		for ilvl, group in pairs(entry.groups) do
+			if not (type(group.endsAt) == "number" and now >= group.endsAt) then
+				kept = kept or { total = 0, link = entry.link, groups = {} }
+				kept.groups[ilvl] = group
+				kept.total = kept.total + group.count
+			end
+		end
+		live[id] = kept
+	end
+	return live
+end
+
 -- Appends one optimistic in-transit credit batch to a character's mailPending -- the
 -- shared commit for every credit writer (mail sends, and the AH purchase/cancel credits
 -- below). A nil char or an empty items table appends nothing: crediting degrades to
@@ -612,13 +737,16 @@ end
 -- One-stack items table for an AH purchase/cancel credit, built fresh per commit (a
 -- table shared between batches would alias). Listings carry no readable tooltip data,
 -- so no upgrade track (nil fetchTip); ilvl mirrors ScanAuctions -- the itemKey value
--- when positive, the link as fallback, 0 for commodities.
-local function CreditItems(id, qty, link, ilvl)
+-- when positive, the link as fallback, 0 when neither has one. `repLink` is a borrowed
+-- representative for a stack with no link of its own (see BorrowedListingLink): it fills
+-- the entry's link only, never the group's, and never decides the item level.
+local function CreditItems(id, qty, link, ilvl, repLink)
 	if not (ilvl and ilvl > 0) and link then
 		ilvl = GetDetailedItemLevelInfo(link)
 	end
 	local items = {}
 	RecordStack(items, id, qty, link, ilvl or 0, nil)
+	if repLink and not items[id].link then items[id].link = repLink end
 	return items
 end
 
@@ -626,9 +754,9 @@ end
 -- downward adjust, and consumes both intent slots -- whichever finalization signal
 -- lands first commits, the rest then find no slot and no-op. The representative link
 -- is best-effort from the item cache (the item was just on screen at the AH); nil is
--- tolerated everywhere, like a linkless commodity listing.
+-- tolerated everywhere.
 local function CommitCommodity(itemID, qty)
-	local link = GetItemInfo and select(2, GetItemInfo(itemID)) or nil
+	local link = CachedLink(itemID)
 	local batch = CommitPendingBatch(EnsureChar(), CreditItems(itemID, qty, link, 0))
 	commodityCommitted = batch
 		and { itemID = itemID, quantity = qty, link = link, batch = batch }
@@ -661,7 +789,7 @@ local function SweepPendingCancels()
 	for auctionID, e in pairs(pendingCancels) do
 		if not present[auctionID] then
 			pendingCancels[auctionID] = nil
-			CommitPendingBatch(EnsureChar(), CreditItems(e.id, e.qty, e.link, e.ilvl))
+			CommitPendingBatch(EnsureChar(), CreditItems(e.id, e.qty, e.link, e.ilvl, e.repLink))
 		end
 	end
 end
@@ -766,14 +894,21 @@ end
 -- ARE unconditionally owned (only your own collecting moves them; even the 30-day
 -- auto-return keeps them in the family), so mail sits in the normal visit set and the
 -- auction scope never touches it.
+--
+-- What has run out never reaches fn: a mailPending batch past its prune age
+-- (FreshPending) and a listing past its end time (LiveListings, which may hand out a
+-- filtered copy of an auction store in place of the stored table). Both are judged
+-- against one clock reading per call, so a single pass sees a single instant.
 local function ForEachSourceStore(fn, filter)
 	if not db then return end
 	local auctionsOnly = filter ~= nil and filter.auctionsOnly
+	local now = time() -- one instant per pass: credits and listings are judged against it
 	local me = ResolveCharKey()
 	local char = me and db.chars[me]
 	if char then
 		if auctionsOnly then
-			if char.auctions then fn(char.auctions.items, "auctions") end
+			local live = char.auctions and LiveListings(char.auctions, now)
+			if live then fn(live, "auctions") end
 		else
 			if (not filter or filter.bags) and char.bags then fn(char.bags.items, "bags") end
 			if (not filter or filter.bank) and char.bank then fn(char.bank.items, "bank") end
@@ -781,7 +916,6 @@ local function ForEachSourceStore(fn, filter)
 			if not filter or filter.mail then
 				if char.mail then fn(char.mail.items, "mail") end
 				if char.mailPending then
-					local now = time()
 					for _, batch in ipairs(char.mailPending) do
 						if FreshPending(batch, now) then fn(batch.items, "mail") end
 					end
@@ -819,7 +953,8 @@ local function ForEachSourceStore(fn, filter)
 			local altName = DisplayName(key)
 			local alt = db.chars[key]
 			if auctionsOnly then
-				if alt.auctions then fn(alt.auctions.items, nil, altName) end
+				local live = alt.auctions and LiveListings(alt.auctions, now)
+				if live then fn(live, nil, altName) end
 			else
 				if alt.bags then fn(alt.bags.items, nil, altName) end
 				if alt.bank then fn(alt.bank.items, nil, altName) end
@@ -832,7 +967,6 @@ local function ForEachSourceStore(fn, filter)
 				-- bags/bank -- the own-mail tri-state gates the current character only.
 				if alt.mail then fn(alt.mail.items, nil, altName) end
 				if alt.mailPending then
-					local now = time()
 					for _, batch in ipairs(alt.mailPending) do
 						if FreshPending(batch, now) then fn(batch.items, nil, altName) end
 					end
@@ -922,16 +1056,21 @@ end
 
 -- The bracket name a hyperlink carries ("|h[Name]|h"), embedded at scan time when the
 -- item was demonstrably present -- the cold-cache fallback for alt-owned items whose
--- itemID this session has never seen (GetItemNameByID returns nil for those).
+-- itemID this session has never seen (GetItemNameByID returns nil for those). A quality
+-- item's link carries its tier icon inside the brackets, after the name
+-- ("[Name |A:...|a]"): that markup and the space before it are dropped, so the result
+-- equals the cached name and the tiers of one item share it.
 local function LinkName(link)
-	return link and link:match("%[(.-)%]")
+	local name = link and link:match("%[(.-)%]")
+	return name and (name:gsub("%s*|A.-|a", ""))
 end
 
 -- The id universe: every distinct itemID in the visited stores, plus a representative
--- link per id (first non-nil in visit order; nil when no stored stack carried one --
--- linkless commodity listings). GetByName's first pass, shared with the chat search's
--- enumeration -- one body, two callers, so the visit set can never drift (the same rule
--- that keeps auctionsOnly inside ForEachSourceStore instead of a second iterator).
+-- link per id (first non-nil in visit order; nil when no stored stack carried one -- a
+-- listing the game supplied no link for, scanned while none could be borrowed either).
+-- GetByName's first pass, shared with the chat search's enumeration -- one body, two
+-- callers, so the visit set can never drift (the same rule that keeps auctionsOnly
+-- inside ForEachSourceStore instead of a second iterator).
 -- Two tables rather than one [id] = link-or-true map: a `true` sentinel would leak a
 -- non-string into the string-typed link consumers (ItemName, the quality lookups).
 -- `filter` is the ForEachSourceStore filter, including auctionsOnly.
@@ -1026,6 +1165,8 @@ end
 -- the ones to suspect): equipping moves the item out of a bag, so the swap is never
 -- missed for long. The scan is a cheap ~30-slot sweep, so a full rebuild per change is
 -- fine.
+-- GAME_RULES_CHANGED re-reads the WoW: Forever ruleset (RecordRuleset): the login read
+-- can come before the game rules are known. On Retail the handler returns at once.
 -- Auctions follow the bank's open-flag pattern: the owned-listings query is fired when
 -- the AH opens, and OWNED_AUCTIONS_UPDATED rescans only while the flag is up -- a stray
 -- post-close event must not scan stale API state. The close handler clears the flag
@@ -1045,6 +1186,7 @@ end
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+frame:RegisterEvent("GAME_RULES_CHANGED")
 frame:RegisterEvent("BAG_UPDATE_DELAYED")
 frame:RegisterEvent("BANKFRAME_OPENED")
 frame:RegisterEvent("BANKFRAME_CLOSED")
@@ -1121,6 +1263,8 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
 		RecordRuleset()
 		ScanBags()
 		ScanEquipped()
+	elseif event == "GAME_RULES_CHANGED" then
+		RecordRuleset()
 	elseif event == "BAG_UPDATE_DELAYED" then
 		ScanBags()
 		ScanEquipped()
@@ -1276,7 +1420,7 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
 		local e = pendingCancels[arg1]
 		if e then
 			pendingCancels[arg1] = nil
-			CommitPendingBatch(EnsureChar(), CreditItems(e.id, e.qty, e.link, e.ilvl))
+			CommitPendingBatch(EnsureChar(), CreditItems(e.id, e.qty, e.link, e.ilvl, e.repLink))
 		end
 		if (e or next(pendingCancels)) and ahOpen and QueryOwnedAuctions then
 			QueryOwnedAuctions({})
@@ -1420,6 +1564,10 @@ if hooksecurefunc and C_AuctionHouse then
 					if id and (auction.status == nil or auction.status == AUCTION_STATUS_ACTIVE) then
 						pendingCancels[auctionID] = {
 							id = id, link = auction.itemLink,
+							-- a linkless stack still gets a representative link for
+							-- its credit, read now while the listing is on screen
+							repLink = not auction.itemLink
+								and BorrowedListingLink(auction, id) or nil,
 							ilvl = auction.itemKey.itemLevel,
 							qty = auction.quantity or 1,
 						}

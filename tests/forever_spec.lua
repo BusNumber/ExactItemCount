@@ -359,6 +359,63 @@ test("forever_ruleset_record_follows_the_character", function()
 	end
 end)
 
+test("forever_ruleset_is_read_again_at_every_world_entry", function()
+	-- Normal at login. The rules then answer RP and the character enters the world again
+	-- (a reload, a loading screen): the record and this session's filtering both follow.
+	local ns, S = forever({ db = rulesetDB })
+	local chars = _G.ExactItemCountDB.chars
+	assertEq(chars[OWN].ruleset, 0)
+	assertEq(ns.Get(301).sources.alts, { Bram = 4, Cora = 8 })
+	S.gameRules[RP] = true
+	S.fire("PLAYER_ENTERING_WORLD")
+	assertEq(chars[OWN].ruleset, 2)
+	assertEq(ns.Get(301).sources.alts, { Liara = 2, Cora = 8 })
+end)
+
+test("forever_ruleset_is_read_again_when_the_game_reports_new_rules", function()
+	-- The login read can come before the game rules are known: all three off reads as
+	-- the Normal ruleset, which would leave every RP alt out. When the game then
+	-- announces its rules, the record and this session's filtering are corrected.
+	local ns, S = forever({ db = rulesetDB })
+	local chars = _G.ExactItemCountDB.chars
+	assertEq(chars[OWN].ruleset, 0)
+	assertEq(ns.Get(301).sources.alts, { Bram = 4, Cora = 8 })
+	S.gameRules[RP] = true
+	S.fire("GAME_RULES_CHANGED")
+	assertEq(chars[OWN].ruleset, 2)
+	assertEq(ns.Get(301).sources.alts, { Liara = 2, Cora = 8 })
+	assertEq(ns.Get(301, { auctionsOnly = true, alts = true }).sources,
+		{ auctions = 1, alts = { Liara = 5 } })
+
+	-- A later announcement the client cannot answer hides nobody and keeps the record.
+	_G.C_GameRules = nil
+	S.fire("GAME_RULES_CHANGED")
+	assertEq(chars[OWN].ruleset, 2)
+	assertEq(ns.Get(301).sources.alts, { Liara = 2, Bram = 4, Cora = 8 })
+
+	-- The announcement can also come early. Before the saved data has loaded there is
+	-- nothing to write to...
+	local _, S2 = forever({ noAddonLoaded = true, noPEW = true, setup = onRP })
+	S2.fire("GAME_RULES_CHANGED")
+	assertEq(_G.ExactItemCountDB, nil)
+	-- ...after it, with the full name already known, the record is simply written early...
+	local _, S3 = forever({ noPEW = true, setup = onRP, db = rulesetDB })
+	S3.fire("GAME_RULES_CHANGED")
+	assertEq(_G.ExactItemCountDB.chars[OWN].ruleset, 2)
+	-- ...and while the surname is still unknown no entry is created under half a name:
+	-- entering the world reads the rules again and records them then.
+	local _, S4 = forever({ noPEW = true, db = function() return fdb({}) end,
+		setup = function(world)
+			onRP(world)
+			world.surname = nil
+		end })
+	S4.fire("GAME_RULES_CHANGED")
+	assertEq(next(_G.ExactItemCountDB.chars), nil)
+	S4.surname = "Surname"
+	S4.fire("PLAYER_ENTERING_WORLD")
+	assertEq(_G.ExactItemCountDB.chars[OWN].ruleset, 2)
+end)
+
 test("forever_unreadable_ruleset_hides_nobody", function()
 	local everyone = { Liara = 2, Bram = 4, Cora = 8 }
 
@@ -411,6 +468,10 @@ test("retail_records_no_ruleset_and_filters_nothing", function()
 	assertEq(_G.ExactItemCountDB.chars[H.OWN].ruleset, nil)
 	assertEq(ns.Get(301).sources.alts, { Liara = 2 })
 	assertEq(ns.IsOtherRuleset("Liara-RealmA"), false)
+	-- The game announcing a rules change is no different: Retail has no ruleset to read.
+	S.fire("GAME_RULES_CHANGED")
+	assertEq(_G.ExactItemCountDB.chars[H.OWN].ruleset, nil)
+	assertEq(ns.Get(301).sources.alts, { Liara = 2 })
 	showPanels(S)
 	for _, text in ipairs(S.ui) do
 		assertTrue(not text:find("other ruleset", 1, true), "no ruleset tag on Retail: " .. text)
@@ -564,6 +625,166 @@ test("retail_keeps_a_single_gear_row_in_every_form", function()
 		"  613 (H 2/6): 1 (bags 1)")
 	assertEq(H.plainLines(H.hover({ id = 101, hyperlink = links.star }))[3],
 		"  658 {Professions-ChatIcon-Quality-Tier5}: 1 (bags 1)")
+end)
+
+-- ---------------------------------------------------------------- auction listings
+
+test("forever_auction_scan_feeds_the_auction_scope", function()
+	-- The same scan, the same separate scope: a listing is stored under the full-name
+	-- key, never joins the owned total, and shows in the tooltip and in /eic find.
+	local ns, S = forever({ setup = function(S) S.defineItem(301, { name = "Acorn" }) end })
+	local link = S.link(301, "a")
+	S.fire("AUCTION_HOUSE_SHOW")
+	S.ownedAuctions = {
+		{ itemKey = { itemID = 301, itemLevel = 0 }, quantity = 6, status = 0, itemLink = link },
+	}
+	S.fire("OWNED_AUCTIONS_UPDATED")
+	assertEq(_G.ExactItemCountDB.chars[OWN].auctions.items[301].total, 6)
+	assertEq(ns.Get(301), nil)
+	assertEq(ns.Get(301, { auctionsOnly = true }).sources, { auctions = 6 })
+	local tip = H.hover({ id = 301, hyperlink = link })
+	H.assertSectionInvariant(tip)
+	assertEq(H.plainLines(tip), { " ", "Total items owned: 0", "On auction: 6" })
+	assertEq(slash(S, "find acorn")[2], "  [Acorn]: 0" .. DASH .. "on auction: 6 (yours 6)")
+end)
+
+test("forever_listed_stack_gets_its_link_and_is_found", function()
+	-- A stack listed with no hyperlink borrows one here too: the auction house's sample
+	-- link for an item this session has not loaded, the item cache's for one it has.
+	local _, S = forever({ setup = function(S) S.defineItem(301, { name = "Acorn" }) end })
+	local sample = S.link(707, "sample", { name = "Sunpetal" })
+	S.sampleLinks[707] = sample
+	S.fire("AUCTION_HOUSE_SHOW")
+	S.ownedAuctions = {
+		{ itemKey = { itemID = 301, itemLevel = 0 }, quantity = 6, status = 0 },
+		{ itemKey = { itemID = 707, itemLevel = 0 }, quantity = 12, status = 0 },
+	}
+	S.fire("OWNED_AUCTIONS_UPDATED")
+	local items = _G.ExactItemCountDB.chars[OWN].auctions.items
+	assertEq(items[301].link, S.link(301, "info"))
+	assertEq(items[707].link, sample)
+	assertEq(slash(S, "find sunpetal")[2], "  [Sunpetal]: 0" .. DASH .. "on auction: 12 (yours 12)")
+	assertTrue(S.chatLines[#S.chatLines]:find(sample, 1, true) ~= nil, "printed as a link")
+	assertEq(slash(S, "find acorn")[2], "  [Acorn]: 0" .. DASH .. "on auction: 6 (yours 6)")
+end)
+
+test("forever_listed_stack_with_an_item_level_on_its_key_stays_a_plain_count", function()
+	-- A stack whose item key carries an item level (as a Retail client reports one) and
+	-- no link. The level only names the group the count is kept in: nothing but gear is
+	-- broken down by item level, so the listing is one plain line, found by name, and
+	-- gone at its end time.
+	local ns, S = forever({ setup = function(S) S.defineItem(301, { name = "Acorn", ilvl = 23 }) end })
+	S.fire("AUCTION_HOUSE_SHOW")
+	S.ownedAuctions = { {
+		itemKey = { itemLevel = 23, itemSuffix = 0, itemID = 301, battlePetSpeciesID = 0 },
+		timeLeftSeconds = 7200, quantity = 10, status = 0, auctionID = 1,
+	} }
+	S.fire("OWNED_AUCTIONS_UPDATED")
+	local entry = _G.ExactItemCountDB.chars[OWN].auctions.items[301]
+	assertEq(entry.groups[23].count, 10)
+	assertEq(entry.groups[0], nil)
+	assertEq(entry.link, S.link(301, "info"))
+	assertEq(ns.Get(301, { auctionsOnly = true }).sources, { auctions = 10 })
+	local function lines()
+		local tip = H.hover({ id = 301, hyperlink = S.link(301, "h") })
+		H.assertSectionInvariant(tip)
+		return H.plainLines(tip)
+	end
+	assertEq(lines(), { " ", "Total items owned: 0", "On auction: 10" })
+	assertEq(slash(S, "find acorn")[2], "  [Acorn]: 0" .. DASH .. "on auction: 10 (yours 10)")
+	S.advance(7200)
+	assertEq(lines(), { " ", "Total items owned: 0" })
+	assertTrue(slash(S, "find acorn")[1]:find("no matches", 1, true) ~= nil)
+end)
+
+test("forever_find_keeps_namesakes_apart_and_prints_links_as_stored", function()
+	-- There are no quality tiers here, so nothing is joined by name: two items that
+	-- share a name are two matches, the bigger stash first, and a link asks about the
+	-- linked item alone. With no quality icon to take out, a link prints exactly as
+	-- stored.
+	local second
+	local _, S = forever({ noPEW = true, db = function(S)
+		S.defineItem(301, { name = "Acorn" })
+		S.defineItem(302, { name = "Acorn" })
+		S.defineItem(303, { name = "Acorn Cap" })
+		second = S.link(302, "b")
+		return fdb({ chars = {
+			[OWN] = H.charStore({
+				bags = H.dbItems({
+					{ id = 301, count = 1, link = S.link(301, "a") },
+					{ id = 303, count = 5, link = S.link(303, "c") },
+				}),
+				auctions = H.dbItems({ { id = 302, count = 2, link = second } }),
+			}),
+			["Liara Dawn"] = H.charStore({ bags = H.dbItems({ { id = 302, count = 4, link = second } }) }),
+		} })
+	end })
+	assertEq(slash(S, "find acorn"), {
+		"Exact Item Count" .. DASH .. '3 matches for "acorn":',
+		"  [Acorn]: 4 (Liara 4)" .. DASH .. "on auction: 2 (yours 2)",
+		"  [Acorn]: 1 (bags 1)",
+		"  [Acorn Cap]: 5 (bags 5)",
+	})
+	assertTrue(S.chatLines[2]:find(second, 1, true) ~= nil, "the stored link, unchanged")
+	assertEq(slash(S, "find " .. second), {
+		"Exact Item Count" .. DASH .. "[Acorn]: 4 (Liara 4)" .. DASH .. "on auction: 2 (yours 2)",
+	})
+end)
+
+test("forever_listings_leave_at_their_end_time", function()
+	-- Iron Blade listed by the current character at two item levels (20 ends at 1500,
+	-- 25 at 3000) and by Liara Dawn (2 at level 20, ending at 2000); Bram Stone, on
+	-- another ruleset, lists 9 that must never count; an Acorn stack has no recorded end.
+	local low
+	local ns, S = forever({ db = function(S)
+		S.defineItem(101, { name = "Iron Blade", equipLoc = "INVTYPE_WEAPON" })
+		S.defineItem(301, { name = "Acorn" })
+		low = S.link(101, "low", { ilvl = 20 })
+		local high = S.link(101, "high", { ilvl = 25 })
+		local bram = H.charStore({ auctions = H.dbItems({ { id = 101, count = 9, ilvl = 20, link = low } }) })
+		bram.ruleset = 2
+		return fdb({ chars = {
+			[OWN] = H.charStore({ auctions = H.dbItems({
+				{ id = 101, count = 1, ilvl = 20, link = low, endsAt = 1500 },
+				{ id = 101, count = 1, ilvl = 25, link = high, endsAt = 3000 },
+				{ id = 301, count = 6, link = S.link(301, "a") },
+			}) }),
+			["Liara Dawn"] = H.charStore({ auctions = H.dbItems({
+				{ id = 101, count = 2, ilvl = 20, link = low, endsAt = 2000 },
+			}) }),
+			["Bram Stone"] = bram,
+		} })
+	end })
+	ns.GetSettings().altAuctions = true
+	local function lines()
+		local tip = H.hover({ id = 101, hyperlink = low })
+		H.assertSectionInvariant(tip)
+		return H.plainLines(tip)
+	end
+	assertEq(lines(), { " ", "Total items owned: 0",
+		"On auction: 4 (yours 2" .. DOT .. "Liara 2)",
+		"  ilvl 25: 1 (yours 1)",
+		"  ilvl 20: 3 (yours 1" .. DOT .. "Liara 2)" })
+	assertEq(slash(S, "find iron")[2],
+		"  [Iron Blade]: 0" .. DASH .. "on auction: 4 (yours 2" .. DOT .. "Liara 2)")
+
+	S.setTime(1500) -- the current character's level-20 listing ran out
+	assertEq(lines(), { " ", "Total items owned: 0",
+		"On auction: 3 (yours 1" .. DOT .. "Liara 2)",
+		"  ilvl 25: 1 (yours 1)",
+		"  ilvl 20: 2 (Liara 2)" })
+
+	S.setTime(2000) -- Liara's ran out: one item level is left, and a lone row is not drawn
+	assertEq(lines(), { " ", "Total items owned: 0", "On auction: 1 (yours 1)" })
+
+	S.setTime(3000) -- nothing of the blade is listed any more
+	assertEq(lines(), { " ", "Total items owned: 0" })
+	assertTrue(slash(S, "find iron")[1]:find("no matches", 1, true) ~= nil)
+
+	-- The stack with no recorded end stays until the longest listing has passed.
+	assertEq(ns.Get(301, { auctionsOnly = true }).total, 6)
+	S.setTime(900 + 48 * 3600)
+	assertEq(ns.Get(301, { auctionsOnly = true }), nil)
 end)
 
 -- ---------------------------------------------------------------- the invariants, in Forever

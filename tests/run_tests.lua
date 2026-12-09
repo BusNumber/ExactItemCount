@@ -276,7 +276,8 @@ function H.dbItems(stacks)
 		local ilvl = s.ilvl or 0
 		local group = entry.groups[ilvl]
 		if not group then
-			group = { count = 0, link = s.link, track = s.track }
+			-- endsAt: auction fixtures only -- when this group's listings run out
+			group = { count = 0, link = s.link, track = s.track, endsAt = s.endsAt }
 			entry.groups[ilvl] = group
 		end
 		group.count = group.count + s.count
@@ -284,16 +285,30 @@ function H.dbItems(stacks)
 	return items
 end
 
-function H.snap(items)
-	return { scannedAt = 900, items = items }
+-- One stored snapshot. The clock starts at 1000, so the default scan time is 100 seconds
+-- old. firstEnd is derived the way the auction scan derives it (the earliest group end),
+-- so a fixture can never carry end times its snapshot does not announce; it stays nil
+-- for every store without them.
+function H.snap(items, scannedAt)
+	local firstEnd
+	for _, entry in pairs(items) do
+		for _, group in pairs(entry.groups) do
+			if group.endsAt and (not firstEnd or group.endsAt < firstEnd) then
+				firstEnd = group.endsAt
+			end
+		end
+	end
+	return { scannedAt = scannedAt or 900, items = items, firstEnd = firstEnd }
 end
 
+-- t.auctionsAt: the auctions snapshot's scan time (listings stop counting once the
+-- snapshot is older than the longest listing, so a test with a late clock sets it).
 function H.charStore(t)
 	return {
 		bags = t.bags and H.snap(t.bags) or nil,
 		bank = t.bank and H.snap(t.bank) or nil,
 		equipped = t.equipped and H.snap(t.equipped) or nil,
-		auctions = t.auctions and H.snap(t.auctions) or nil,
+		auctions = t.auctions and H.snap(t.auctions, t.auctionsAt) or nil,
 		mail = t.mail and H.snap(t.mail) or nil,
 		mailPending = t.mailPending, -- raw array of { sentAt, items } batches (see H.pending)
 	}

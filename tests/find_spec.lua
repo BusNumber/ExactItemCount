@@ -37,8 +37,9 @@ end)
 -- ---- the find search itself
 --
 -- Shared world (fixture names follow the helper discipline: no parens/em dashes/
--- trailing digits). "Stormhide" exists as a two-tier reagent (501 silver / 502 gold),
--- a plain cross-expansion namesake (503), and gear ("Stormhide Boots", 504);
+-- trailing digits). "Stormhide" exists as a two-tier reagent (501 silver / 502 gold,
+-- their links carrying the tier icon the way the live client writes them), a plain
+-- cross-expansion namesake (503), and gear ("Stormhide Boots", 504);
 -- "Amberleaf Bloom" (505) is a linkless commodity listing owned nowhere; Ghost is
 -- hidden by default and owns/lists Stormhide too, so every base expectation doubles as
 -- a hiddenChars exclusion check.
@@ -53,18 +54,18 @@ local function findWorld(S, opts)
 	local chars = {
 		[H.OWN] = H.charStore({
 			bags = H.dbItems({
-				{ id = 501, count = 4, link = S.link(501, "b") },
+				{ id = 501, count = 4, link = S.qualityLink(501, "b", 1) },
 				{ id = 504, count = 1, ilvl = 610, link = S.link(504, "g", { ilvl = 610 }) },
 			}),
-			bank = H.dbItems({ { id = 502, count = 2, link = S.link(502, "k") } }),
+			bank = H.dbItems({ { id = 502, count = 2, link = S.qualityLink(502, "k", 2) } }),
 			auctions = H.dbItems({
-				{ id = 502, count = 5, link = S.link(502, "a") },
+				{ id = 502, count = 5, link = S.qualityLink(502, "a", 2) },
 				{ id = 505, count = 12 }, -- commodity listing: no link stored
 			}),
 		}),
 		["Liara-RealmA"] = H.charStore({
-			bags = H.dbItems({ { id = 501, count = 3, link = S.link(501, "L") } }),
-			auctions = H.dbItems({ { id = 501, count = 2, link = S.link(501, "La") } }),
+			bags = H.dbItems({ { id = 501, count = 3, link = S.qualityLink(501, "L", 1) } }),
+			auctions = H.dbItems({ { id = 501, count = 2, link = S.qualityLink(501, "La", 1) } }),
 		}),
 		["Nix-RealmA"] = H.charStore({
 			bags = H.dbItems({ { id = 503, count = 6, link = S.link(503, "n") } }),
@@ -75,15 +76,15 @@ local function findWorld(S, opts)
 		}),
 		["Ghost-RealmA"] = H.charStore({
 			bags = H.dbItems({
-				{ id = 501, count = 50, link = S.link(501, "G") },
+				{ id = 501, count = 50, link = S.qualityLink(501, "G", 1) },
 				{ id = 506, count = 9, link = S.link(506, "Gc") },
 			}),
-			auctions = H.dbItems({ { id = 501, count = 99, link = S.link(501, "Ga") } }),
+			auctions = H.dbItems({ { id = 501, count = 99, link = S.qualityLink(501, "Ga", 1) } }),
 		}),
 	}
 	if opts.extraAlt then
 		chars["Tess-RealmA"] = H.charStore({
-			bags = H.dbItems({ { id = 501, count = 1, link = S.link(501, "T") } }),
+			bags = H.dbItems({ { id = 501, count = 1, link = S.qualityLink(501, "T", 1) } }),
 		})
 	end
 	local settings = opts.settings or {}
@@ -112,21 +113,36 @@ end
 local DASH = " \226\128\148 "
 local DOT = " \194\183 "
 
+-- A printed result names its item without any quality icon: the stored links in these
+-- worlds carry one inside their brackets, as the live client writes them, and none may
+-- reach chat. Checked on the raw line, since H.stripChat would leave an icon in place.
+local function assertNoQualityMark(S)
+	for _, raw in ipairs(S.chatLines) do
+		assertTrue(not raw:find("|A", 1, true), "a quality icon reached chat: " .. raw)
+	end
+end
+
 test("find_link_query_exact_line", function()
+	-- The linked item's whole name-group answers, as its tooltip leads with, and the
+	-- link is echoed without its quality icon: still the same clickable link, under a
+	-- name that claims no single tier.
 	local _, S = boot()
-	run("find " .. S.link(501, "b"))
+	run("find " .. S.qualityLink(501, "b", 1))
 	assertEq(chat(S), {
 		"Exact Item Count" .. DASH .. "[Stormhide]: 9 (bags 4" .. DOT .. "bank 2"
 			.. DOT .. "Liara 3)" .. DASH .. "on auction: 7 (yours 5" .. DOT .. "Liara 2)",
 	})
+	assertTrue(S.chatLines[1]:find("|Hitem:501:b|h[Stormhide]|h", 1, true) ~= nil,
+		"the echoed link keeps its target and loses only the icon")
 	H.assertFindLine(S.chatLines[1])
 end)
 
 test("find_link_query_joins_quality_siblings", function()
 	-- Whichever sibling is linked, the answer is the name-group combined total.
 	local _, S = boot()
-	run("find " .. S.link(502, "k"))
+	run("find " .. S.qualityLink(502, "k", 2))
 	assertTrue(chat(S)[1]:find("[Stormhide]: 9 (", 1, true), "gold-tier link answers 9")
+	assertNoQualityMark(S)
 end)
 
 test("find_link_query_zero_total_still_answers", function()
@@ -138,7 +154,7 @@ end)
 
 test("find_link_wrapped_in_color_codes_still_parses", function()
 	local _, S = boot()
-	run("find |cffffffff" .. S.link(501, "b") .. "|r")
+	run("find |cffffffff" .. S.qualityLink(501, "b", 1) .. "|r")
 	assertTrue(chat(S)[1]:find("[Stormhide]: 9 (", 1, true), "link inside color codes resolves")
 	assertEq(#S.chatLines, 1)
 end)
@@ -154,7 +170,8 @@ end)
 test("find_text_substring_groups_and_namesakes", function()
 	-- The one-line-per-match contract over the rich world: the tier group prints ONCE
 	-- (combined, with its auction tail), the plain namesake and the gear separately;
-	-- exact name matches lead, then total desc; Ghost (hidden) is in nothing.
+	-- exact name matches lead, then total desc; Ghost (hidden) is in nothing. The
+	-- group's name is printed without the quality icon its stored link carries.
 	local _, S = boot()
 	run("find stormhide")
 	assertEq(chat(S), {
@@ -165,6 +182,45 @@ test("find_text_substring_groups_and_namesakes", function()
 		"  [Stormhide Boots]: 1 (bags 1)",
 	})
 	assertEq(H.assertFindOutput(S.chatLines), 3)
+	assertNoQualityMark(S)
+	-- Only the printed name changed: the group's line is still the seed tier's link.
+	assertTrue(S.chatLines[2]:find("|Hitem:501:b|h[Stormhide]|h", 1, true) ~= nil,
+		"the group's link is the lowest item ID's, icon removed")
+end)
+
+test("find_result_names_carry_no_quality_mark", function()
+	-- The count beside a name is everything under it, so no icon may single out one
+	-- variant: not a reagent's tier, and not the rank a crafted piece's link carries,
+	-- whose line counts every rank and item level of the piece. A link with no icon in
+	-- it prints exactly as stored.
+	local plain
+	local _, S = loadAddon({ noPEW = true, db = function(S)
+		S.defineItem(801, { name = "Sunleaf", reagent = 1 })
+		S.defineItem(802, { name = "Sunleaf", reagent = 2 })
+		S.defineItem(101, { name = "Sunleaf Wraps", equipLoc = "INVTYPE_WRIST" })
+		S.defineItem(803, { name = "Sunleaf Tea" })
+		plain = S.link(803, "t")
+		local rank = " |A:Professions-ChatIcon-Quality-Tier"
+		return H.db({ chars = { [H.OWN] = H.charStore({ bags = H.dbItems({
+			{ id = 801, count = 12, link = S.qualityLink(801, "s", 1) },
+			{ id = 802, count = 1, link = S.qualityLink(802, "g", 2) },
+			{ id = 101, count = 2, ilvl = 645, link = S.link(101, "r4", { ilvl = 645,
+				crafted = 4, name = "Sunleaf Wraps" .. rank .. "4:17:15::1|a" }) },
+			{ id = 101, count = 1, ilvl = 658, link = S.link(101, "r5", { ilvl = 658,
+				crafted = 5, name = "Sunleaf Wraps" .. rank .. "5:17:15::1|a" }) },
+			{ id = 803, count = 4, link = plain },
+		}) }) } })
+	end })
+	run("find sunleaf")
+	assertEq(chat(S), {
+		"Exact Item Count" .. DASH .. '3 matches for "sunleaf":',
+		"  [Sunleaf]: 13 (bags 13)",
+		"  [Sunleaf Tea]: 4 (bags 4)",
+		"  [Sunleaf Wraps]: 3 (bags 3)",
+	})
+	assertEq(H.assertFindOutput(S.chatLines), 3)
+	assertNoQualityMark(S)
+	assertTrue(S.chatLines[3]:find(plain, 1, true) ~= nil, "an icon-free link prints as stored")
 end)
 
 test("find_text_case_insensitive_keyword_and_query", function()
@@ -199,11 +255,11 @@ test("find_text_case_fold_is_utf8", function()
 	assertEq(chat(S)[2], "  [Эссенция]: 1 (bags 1)")
 end)
 
-test("find_text_case_fold_falls_back_to_lower_without_C_Intl", function()
-	-- With the API absent (a client without C_Intl), ns.FoldCase's string.lower
-	-- fallback still folds ASCII, so the keyword and query stay case-insensitive.
+test("find_text_case_fold_falls_back_when_the_fold_returns_nothing", function()
+	-- The fold call is allowed to return nothing. string.lower then still folds ASCII,
+	-- so the keyword and query stay case-insensitive.
 	local _, S = loadAddon({ noPEW = true,
-		setup = function() _G.C_Intl = nil end,
+		setup = function() _G.C_Intl.FoldCase = function() end end,
 		db = function(S) return findWorld(S) end })
 	run("FIND STORMH")
 	assertEq(H.assertFindOutput(S.chatLines), 3)
@@ -343,6 +399,174 @@ test("find_auction_only_item_found_by_text", function()
 		"  Amberleaf Bloom: 0" .. DASH .. "on auction: 12 (yours 12)",
 	})
 	assertEq(H.assertFindOutput(S.chatLines), 1)
+end)
+
+test("find_result_borrows_the_listing_link_when_the_owned_entry_has_none", function()
+	-- Owned without a stored link, listed with one: the printed result is the clickable
+	-- link, not the plain name.
+	local aLink
+	local _, S = loadAddon({ noPEW = true, db = function(S)
+		S.defineItem(701, { name = "Sunpetal" })
+		aLink = S.link(701, "a")
+		return H.db({ chars = { [H.OWN] = H.charStore({
+			bags = H.dbItems({ { id = 701, count = 2 } }),
+			auctions = H.dbItems({ { id = 701, count = 4, link = aLink } }),
+		}) } })
+	end })
+	run("find sunpetal")
+	assertEq(chat(S)[2], "  [Sunpetal]: 2 (bags 2)" .. DASH .. "on auction: 4 (yours 4)")
+	assertTrue(S.chatLines[2]:find(aLink, 1, true) ~= nil, "the listing's link is what prints")
+	assertEq(H.assertFindOutput(S.chatLines), 1)
+end)
+
+test("find_listed_only_tier_does_not_print_its_group_twice", function()
+	-- One tier owned, the other only listed. Each scope joins its own tiers, so the
+	-- listed-only tier must be consumed by the first line: one match, one line, the
+	-- owned count and the listings each appearing once. Either tier's link asks about
+	-- the same group and gets the same answer.
+	local _, S = loadAddon({ noPEW = true, db = function(S)
+		S.defineItem(501, { name = "Stormhide", reagent = 1 })
+		S.defineItem(502, { name = "Stormhide", reagent = 2 })
+		return H.db({ chars = { [H.OWN] = H.charStore({
+			bags = H.dbItems({ { id = 501, count = 4, link = S.qualityLink(501, "b", 1) } }),
+			auctions = H.dbItems({ { id = 502, count = 5, link = S.qualityLink(502, "a", 2) } }),
+		}) } })
+	end })
+	run("find stormhide")
+	assertEq(chat(S), {
+		"Exact Item Count" .. DASH .. '1 match for "stormhide":',
+		"  [Stormhide]: 4 (bags 4)" .. DASH .. "on auction: 5 (yours 5)",
+	})
+	assertEq(H.assertFindOutput(S.chatLines), 1)
+	S.chatLines = {}
+	run("find " .. S.qualityLink(502, "a", 2))
+	run("find " .. S.qualityLink(501, "b", 1))
+	local answer = "Exact Item Count" .. DASH .. "[Stormhide]: 4 (bags 4)"
+		.. DASH .. "on auction: 5 (yours 5)"
+	assertEq(chat(S), { answer, answer })
+	assertNoQualityMark(S)
+end)
+
+test("find_group_borrows_a_siblings_link_when_its_seed_has_none", function()
+	-- The lowest item ID seeds the group but was stored without a link (a listed stack
+	-- scanned before its data had loaded); its sibling has one. The printed name carries
+	-- no tier, so the sibling's link names the group just as well: the line is clickable
+	-- instead of plain text, and the counts are the group's either way. Of two siblings
+	-- with a link, the lower item ID lends its own.
+	local _, S = loadAddon({ noPEW = true, db = function(S)
+		S.defineItem(501, { name = "Stormhide", reagent = 1 })
+		S.defineItem(502, { name = "Stormhide", reagent = 2 })
+		S.defineItem(503, { name = "Stormhide", reagent = 3 })
+		return H.db({ chars = { [H.OWN] = H.charStore({
+			bags = H.dbItems({ { id = 503, count = 1, link = S.qualityLink(503, "t", 3) } }),
+			bank = H.dbItems({ { id = 502, count = 2, link = S.qualityLink(502, "k", 2) } }),
+			auctions = H.dbItems({ { id = 501, count = 5 } }),
+		}) } })
+	end })
+	run("find stormhide")
+	assertEq(chat(S), {
+		"Exact Item Count" .. DASH .. '1 match for "stormhide":',
+		"  [Stormhide]: 3 (bags 1" .. DOT .. "bank 2)" .. DASH .. "on auction: 5 (yours 5)",
+	})
+	assertTrue(S.chatLines[2]:find("|Hitem:502:k|h[Stormhide]|h", 1, true) ~= nil,
+		"the sibling's link, icon removed, stands in for the seed's missing one")
+	assertEq(H.assertFindOutput(S.chatLines), 1)
+end)
+
+test("find_listed_stack_is_found_and_linked_after_a_scan", function()
+	-- A stack that is only listed, for an item this session knows nothing else about
+	-- (its data never loaded): the scan borrowed a link for it, so the search can match
+	-- its name and print it as a link.
+	local _, S = loadAddon({})
+	local sample = S.link(707, "sample", { name = "Sunpetal" })
+	S.sampleLinks[707] = sample
+	S.fire("AUCTION_HOUSE_SHOW")
+	S.ownedAuctions = { { itemKey = { itemID = 707, itemLevel = 0 }, quantity = 12, status = 0 } }
+	S.fire("OWNED_AUCTIONS_UPDATED")
+	run("find sunpetal")
+	assertEq(chat(S), {
+		"Exact Item Count" .. DASH .. '1 match for "sunpetal":',
+		"  [Sunpetal]: 0" .. DASH .. "on auction: 12 (yours 12)",
+	})
+	assertTrue(S.chatLines[2]:find(sample, 1, true) ~= nil, "printed as the borrowed link")
+	assertEq(H.assertFindOutput(S.chatLines), 1)
+end)
+
+test("find_listed_stack_with_no_sample_link_prints_the_item_caches_link", function()
+	-- A listed stack the way a live client reports one (no link, an item level on its
+	-- key) with no sample link to be had. The item's data is loaded, so the scan borrowed
+	-- the item cache's link and the result still prints as a link.
+	local _, S = loadAddon({ setup = function(S)
+		S.defineItem(202, { name = "Rousing Fiber", reagent = 2, ilvl = 23 })
+	end })
+	S.fire("AUCTION_HOUSE_SHOW")
+	S.ownedAuctions = { {
+		itemKey = { itemLevel = 23, itemSuffix = 0, itemID = 202, battlePetSpeciesID = 0 },
+		timeLeftSeconds = 86294, quantity = 10, status = 0, auctionID = 1,
+	} }
+	S.fire("OWNED_AUCTIONS_UPDATED")
+	run("find rousing")
+	assertEq(chat(S), {
+		"Exact Item Count" .. DASH .. '1 match for "rousing":',
+		"  [Rousing Fiber]: 0" .. DASH .. "on auction: 10 (yours 10)",
+	})
+	assertTrue(S.chatLines[2]:find(S.link(202, "info"), 1, true) ~= nil,
+		"printed as the item cache's link")
+	assertEq(H.assertFindOutput(S.chatLines), 1)
+end)
+
+test("find_linkless_listed_tiers_are_one_match", function()
+	-- Both tiers listed, both stored with no link, owned nowhere: still one name-group,
+	-- so one line with one combined listings count (and a plain name: no link to print).
+	local _, S = loadAddon({ noPEW = true, db = function(S)
+		S.defineItem(201, { name = "Rousing Fiber", reagent = 1 })
+		S.defineItem(202, { name = "Rousing Fiber", reagent = 2 })
+		return H.db({ chars = { [H.OWN] = H.charStore({ auctions = H.dbItems({
+			{ id = 201, count = 3 }, { id = 202, count = 5 },
+		}) }) } })
+	end })
+	run("find rousing")
+	assertEq(chat(S), {
+		"Exact Item Count" .. DASH .. '1 match for "rousing":',
+		"  Rousing Fiber: 0" .. DASH .. "on auction: 8 (yours 8)",
+	})
+	assertEq(H.assertFindOutput(S.chatLines), 1)
+end)
+
+test("find_ended_listing_drops_its_match_and_its_tail", function()
+	-- Acorn: bags 4, 6 listed. Birch: 3 listed, owned nowhere. Both listings end at 2000.
+	local birch
+	local _, S = loadAddon({ noPEW = true, db = function(S)
+		S.defineItem(301, { name = "Acorn" })
+		S.defineItem(302, { name = "Birch" })
+		birch = S.link(302, "a")
+		return H.db({ chars = { [H.OWN] = H.charStore({
+			bags = H.dbItems({ { id = 301, count = 4, link = S.link(301, "b") } }),
+			auctions = H.dbItems({
+				{ id = 301, count = 6, link = S.link(301, "a"), endsAt = 2000 },
+				{ id = 302, count = 3, link = birch, endsAt = 2000 },
+			}),
+		}) } })
+	end })
+	local function find(query)
+		S.chatLines = {}
+		run("find " .. query)
+		for _, raw in ipairs(S.chatLines) do H.assertFindLine(raw) end
+		return chat(S)
+	end
+	assertEq(find("acorn")[2], "  [Acorn]: 4 (bags 4)" .. DASH .. "on auction: 6 (yours 6)")
+	assertEq(find("birch")[2], "  [Birch]: 0" .. DASH .. "on auction: 3 (yours 3)")
+
+	S.setTime(2000)
+	-- Still owned: the line stays, without a listings tail.
+	assertEq(find("acorn"), {
+		"Exact Item Count" .. DASH .. '1 match for "acorn":',
+		"  [Acorn]: 4 (bags 4)",
+	})
+	-- Only ever listed: nothing is left to match.
+	assertTrue(find("birch")[1]:find("no matches", 1, true) ~= nil, "an ended listing is not found")
+	-- A link is an exact ask and always gets its answer, which is now zero.
+	assertEq(find(birch), { "Exact Item Count" .. DASH .. "[Birch]: 0" })
 end)
 
 test("find_pipe_escapes_sanitized_in_echo", function()

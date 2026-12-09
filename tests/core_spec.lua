@@ -264,6 +264,10 @@ test("auction_scan_on_owned_update", function()
 	assertEq(snap.items[101].groups[645].count, 1)
 	assertEq(snap.items[201].total, 40)
 	assertEq(snap.items[201].groups[0].count, 40)
+	-- the linkless stack borrows the item cache's link as its entry's representative;
+	-- its group keeps none, and stays in the ilvl-0 group
+	assertEq(snap.items[201].link, S.link(201, "info"))
+	assertEq(snap.items[201].groups[0].link, nil)
 	-- listings carry no readable tooltip data: no track fetch may ever happen
 	assertEq(S.calls.bagTip + S.calls.invTip, 0)
 end)
@@ -327,6 +331,397 @@ test("auction_never_wipes_nil_or_partial_but_empty_swaps", function()
 	S.fire("OWNED_AUCTIONS_UPDATED")
 	assertEq(char.auctions.scannedAt, 1100)
 	assertEq(next(char.auctions.items), nil)
+end)
+
+test("auction_scan_keeps_each_listings_own_link", function()
+	-- A listing's own hyperlink is the representative link of its entry (first listing
+	-- seen) and of its item-level group. A stack listed with no hyperlink, for an item
+	-- whose data this session never loaded, has no link to keep.
+	local _, S = loadAddon({ setup = function(S)
+		S.defineItem(101, { name = "Forged Chest", equipLoc = "INVTYPE_CHEST" })
+	end })
+	local l658 = S.link(101, "r5", { ilvl = 658, crafted = 5 })
+	local l645 = S.link(101, "r4", { ilvl = 645, crafted = 4 })
+	S.fire("AUCTION_HOUSE_SHOW")
+	S.ownedAuctions = {
+		{ itemKey = { itemID = 101, itemLevel = 658 }, quantity = 1, status = 0, itemLink = l658 },
+		{ itemKey = { itemID = 101, itemLevel = 645 }, quantity = 1, status = 0, itemLink = l645 },
+		{ itemKey = { itemID = 999, itemLevel = 0 }, quantity = 40, status = 0 }, -- never defined: cold
+	}
+	S.fire("OWNED_AUCTIONS_UPDATED")
+	local items = _G.ExactItemCountDB.chars[H.OWN].auctions.items
+	assertEq(items[101].link, l658)
+	assertEq(items[101].groups[658].link, l658)
+	assertEq(items[101].groups[645].link, l645)
+	assertEq(items[999].total, 40)
+	assertEq(items[999].link, nil)
+	assertEq(items[999].groups[0].link, nil)
+end)
+
+test("auction_scan_item_level_sources", function()
+	-- The item key's level is the listing's level. The link's level is only the fallback
+	-- for a key that carries none, and a listing with neither lands in the level-0 group.
+	local _, S = loadAddon({ setup = function(S)
+		S.defineItem(101, { name = "Forged Chest", equipLoc = "INVTYPE_CHEST" })
+		S.defineItem(301, { name = "Acorn" })
+	end })
+	S.fire("AUCTION_HOUSE_SHOW")
+	S.ownedAuctions = {
+		-- key and link disagree: the key wins
+		{ itemKey = { itemID = 101, itemLevel = 658 }, quantity = 1,
+			itemLink = S.link(101, "odd", { ilvl = 600 }) },
+		-- no level field at all, and no link
+		{ itemKey = { itemID = 301 }, quantity = 5 },
+	}
+	S.fire("OWNED_AUCTIONS_UPDATED")
+	local items = _G.ExactItemCountDB.chars[H.OWN].auctions.items
+	assertEq(items[101].groups[658].count, 1)
+	assertEq(items[101].groups[600], nil)
+	assertEq(items[301].groups[0].count, 5)
+end)
+
+test("auction_scan_linkless_listing_borrows_a_representative_link", function()
+	-- A stack listed with no hyperlink: its entry takes the auction house's sample link
+	-- for the item key, else the item cache's link, else none. The borrowed link never
+	-- reaches a group and never decides the item level (both items carry a hidden level).
+	local _, S = loadAddon({ setup = function(S)
+		S.defineItem(201, { name = "Rousing Fiber", reagent = 1, ilvl = 70 })
+		S.defineItem(202, { name = "Rousing Fiber", reagent = 2, ilvl = 70 })
+	end })
+	local sample = S.link(201, "sample", { ilvl = 70 })
+	S.sampleLinks[201] = sample
+	S.fire("AUCTION_HOUSE_SHOW")
+	S.ownedAuctions = {
+		{ itemKey = { itemID = 201, itemLevel = 0 }, quantity = 40, status = 0 },
+		{ itemKey = { itemID = 201, itemLevel = 0 }, quantity = 10, status = 0 },
+		{ itemKey = { itemID = 202, itemLevel = 0 }, quantity = 5, status = 0 },
+		{ itemKey = { itemID = 999, itemLevel = 0 }, quantity = 1, status = 0 }, -- cold item
+	}
+	S.fire("OWNED_AUCTIONS_UPDATED")
+	local items = _G.ExactItemCountDB.chars[H.OWN].auctions.items
+	assertEq(items[201].link, sample)              -- the sample link comes first
+	assertEq(items[202].link, S.link(202, "info")) -- no sample: the cached link
+	assertEq(items[999].link, nil)                 -- neither answers: stored as is
+	for _, id in ipairs({ 201, 202, 999 }) do
+		assertEq(items[id].groups[0].link, nil, "group link of " .. id)
+	end
+	assertEq(items[201].groups[0].count, 50)
+	assertEq(items[201].groups[70], nil)
+	assertEq(S.calls.sampleLink, 3) -- one lookup per linkless item, not per listing
+end)
+
+test("auction_scan_own_link_outranks_a_borrowed_one", function()
+	-- Linkless listing first, linked one second, same item: the entry's representative is
+	-- the real link whatever the order, and nothing is borrowed.
+	local _, S = loadAddon({ setup = function(S)
+		S.defineItem(201, { name = "Rousing Fiber", reagent = 1 })
+	end })
+	S.sampleLinks[201] = S.link(201, "sample")
+	local own = S.link(201, "own")
+	S.fire("AUCTION_HOUSE_SHOW")
+	S.ownedAuctions = {
+		{ itemKey = { itemID = 201, itemLevel = 0 }, quantity = 40 },
+		{ itemKey = { itemID = 201, itemLevel = 0 }, quantity = 10, itemLink = own },
+	}
+	S.fire("OWNED_AUCTIONS_UPDATED")
+	local entry = _G.ExactItemCountDB.chars[H.OWN].auctions.items[201]
+	assertEq(entry.link, own)
+	assertEq(entry.total, 50)
+	assertEq(S.calls.sampleLink, 0)
+end)
+
+test("auction_scan_stores_a_listed_stack_the_way_the_game_reports_it", function()
+	-- A stack of gold-quality herbs as a live client lists it: no itemLink, an item key
+	-- that carries the herb's own item level, the seconds left and no time-left band, and
+	-- no sample link to be had for the key. The count sits in the key's item-level group,
+	-- the entry borrows the item cache's link, the group gets none, and the end is
+	-- recorded. It never joins what is owned.
+	local ns, S = loadAddon({ setup = function(S)
+		S.defineItem(202, { name = "Rousing Fiber", reagent = 2, ilvl = 23 })
+	end })
+	S.fire("AUCTION_HOUSE_SHOW")
+	S.ownedAuctions = { {
+		itemKey = { itemLevel = 23, itemSuffix = 0, itemID = 202, battlePetSpeciesID = 0 },
+		timeLeftSeconds = 86294, buyoutAmount = 131500, quantity = 10, status = 0,
+		auctionID = 1829262966,
+	} }
+	S.fire("OWNED_AUCTIONS_UPDATED")
+	local snap = _G.ExactItemCountDB.chars[H.OWN].auctions
+	local entry = snap.items[202]
+	assertEq(entry.total, 10)
+	assertEq(entry.link, S.link(202, "info"))
+	assertEq(entry.groups[0], nil)
+	assertEq(entry.groups[23].count, 10)
+	assertEq(entry.groups[23].link, nil)
+	assertEq(entry.groups[23].endsAt, 1000 + 86294)
+	assertEq(snap.firstEnd, 1000 + 86294)
+	assertEq(ns.Get(202), nil)
+	assertEq(ns.Get(202, { auctionsOnly = true }).sources, { auctions = 10 })
+end)
+
+test("auction_scan_survives_missing_link_lookups", function()
+	-- Neither lookup exists: the scan stores the linkless stack as it always did.
+	local _, S = loadAddon({ setup = function(S)
+		S.defineItem(201, { name = "Rousing Fiber", reagent = 1 })
+		_G.C_AuctionHouse.GetItemKeySampleLink = nil
+		_G.C_AuctionHouse.GetTimeLeftBandInfo = nil
+		_G.C_Item.GetItemInfo = nil
+	end })
+	S.fire("AUCTION_HOUSE_SHOW")
+	S.ownedAuctions = { { itemKey = { itemID = 201, itemLevel = 0 }, quantity = 40, timeLeft = 2 } }
+	S.fire("OWNED_AUCTIONS_UPDATED")
+	local snap = _G.ExactItemCountDB.chars[H.OWN].auctions
+	assertEq(snap.items[201].total, 40)
+	assertEq(snap.items[201].link, nil)
+	assertEq(snap.items[201].groups[0].endsAt, nil) -- a band nobody can translate: unknown
+	assertEq(snap.firstEnd, nil)
+end)
+
+local HOUR = 3600
+
+test("auction_scan_records_when_listings_run_out", function()
+	local _, S = loadAddon({ setup = function(S)
+		S.defineItem(101, { name = "Forged Chest", equipLoc = "INVTYPE_CHEST" })
+		for id, name in pairs({ [301] = "Acorn", [302] = "Birch", [303] = "Clay", [304] = "Dust" }) do
+			S.defineItem(id, { name = name })
+		end
+	end })
+	S.fire("AUCTION_HOUSE_SHOW")
+	S.ownedAuctions = {
+		-- exact seconds; two listings in one group: the later end is the group's
+		{ itemKey = { itemID = 301, itemLevel = 0 }, quantity = 5, timeLeftSeconds = 12 * HOUR },
+		{ itemKey = { itemID = 301, itemLevel = 0 }, quantity = 5, timeLeftSeconds = 2 * HOUR },
+		-- two item levels of one item: each group has its own end
+		{ itemKey = { itemID = 101, itemLevel = 658 }, quantity = 1, timeLeftSeconds = 1 * HOUR },
+		{ itemKey = { itemID = 101, itemLevel = 645 }, quantity = 1, timeLeftSeconds = 30 * HOUR },
+		-- no seconds: the upper bound of the band (band 1 spans 1800..7200 in the stub)
+		{ itemKey = { itemID = 302, itemLevel = 0 }, quantity = 1, timeLeft = 1 },
+		-- the seconds win over the band when both are given
+		{ itemKey = { itemID = 303, itemLevel = 0 }, quantity = 1, timeLeftSeconds = 600, timeLeft = 3 },
+		-- one listing of unknown time left: its whole group records no end
+		{ itemKey = { itemID = 304, itemLevel = 0 }, quantity = 1, timeLeftSeconds = 4 * HOUR },
+		{ itemKey = { itemID = 304, itemLevel = 0 }, quantity = 1 },
+		-- a sold listing is not in the snapshot, whatever time it reports
+		{ itemKey = { itemID = 305, itemLevel = 0 }, quantity = 1, status = 1, timeLeftSeconds = 60 },
+	}
+	S.fire("OWNED_AUCTIONS_UPDATED")
+	local snap = _G.ExactItemCountDB.chars[H.OWN].auctions
+	local items = snap.items
+	assertEq(items[301].groups[0].endsAt, 1000 + 12 * HOUR)
+	assertEq(items[101].groups[658].endsAt, 1000 + 1 * HOUR)
+	assertEq(items[101].groups[645].endsAt, 1000 + 30 * HOUR)
+	assertEq(items[302].groups[0].endsAt, 1000 + 7200)
+	assertEq(items[303].groups[0].endsAt, 1000 + 600)
+	assertEq(items[304].groups[0].endsAt, nil)
+	assertEq(items[304].total, 2)
+	assertEq(items[305], nil)
+	assertEq(snap.firstEnd, 1000 + 600) -- the earliest end in the snapshot
+end)
+
+test("auction_scan_treats_unusable_time_left_as_unknown", function()
+	-- Zero, a negative, a non-number, a band the client cannot translate: each leaves the
+	-- listing without an end, so it is kept rather than dropped. Order within a group
+	-- does not matter: one unknown listing clears the group's end.
+	local _, S = loadAddon({ setup = function(S)
+		for id = 301, 306 do S.defineItem(id, { name = "Item" .. id }) end
+	end })
+	S.fire("AUCTION_HOUSE_SHOW")
+	S.ownedAuctions = {
+		{ itemKey = { itemID = 301 }, quantity = 1, timeLeftSeconds = 0 },
+		{ itemKey = { itemID = 302 }, quantity = 1, timeLeftSeconds = -5 },
+		{ itemKey = { itemID = 303 }, quantity = 1, timeLeftSeconds = "soon" },
+		{ itemKey = { itemID = 304 }, quantity = 1, timeLeft = 9 },
+		{ itemKey = { itemID = 305 }, quantity = 1 },
+		{ itemKey = { itemID = 305 }, quantity = 1, timeLeftSeconds = 4 * HOUR },
+		-- zero seconds with a readable band: the band still answers
+		{ itemKey = { itemID = 306 }, quantity = 1, timeLeftSeconds = 0, timeLeft = 0 },
+	}
+	S.fire("OWNED_AUCTIONS_UPDATED")
+	local snap = _G.ExactItemCountDB.chars[H.OWN].auctions
+	for id = 301, 305 do
+		assertEq(snap.items[id].groups[0].endsAt, nil, "end of " .. id)
+	end
+	assertEq(snap.items[306].groups[0].endsAt, 1000 + 1800)
+	assertEq(snap.firstEnd, 1000 + 1800)
+end)
+
+-- Listings with end times, the clock starting at 1000 and every snapshot scanned at 900:
+-- own Acorn 5 (ends 2000) and Forged Chest 1@658 (ends 1500) + 1@645 (ends 3000); alt
+-- Liara lists Acorn 7 (ends 2500) and Birch 2 with no recorded end.
+local function endingDB(S)
+	S.defineItem(101, { name = "Forged Chest", equipLoc = "INVTYPE_CHEST" })
+	S.defineItem(301, { name = "Acorn" })
+	S.defineItem(302, { name = "Birch" })
+	local l658 = S.link(101, "r5", { ilvl = 658, crafted = 5 })
+	local l645 = S.link(101, "r4", { ilvl = 645, crafted = 4 })
+	return H.db({ chars = {
+		[H.OWN] = H.charStore({ auctions = H.dbItems({
+			{ id = 301, count = 5, link = S.link(301, "a"), endsAt = 2000 },
+			{ id = 101, count = 1, ilvl = 658, link = l658, endsAt = 1500 },
+			{ id = 101, count = 1, ilvl = 645, link = l645, endsAt = 3000 },
+		}) }),
+		["Liara-RealmA"] = H.charStore({ auctions = H.dbItems({
+			{ id = 301, count = 7, link = S.link(301, "L"), endsAt = 2500 },
+			{ id = 302, count = 2, link = S.link(302, "L") },
+		}) }),
+	} })
+end
+
+local LISTED = { auctionsOnly = true, alts = true }
+
+local function clone(v)
+	if type(v) ~= "table" then return v end
+	local out = {}
+	for k, x in pairs(v) do out[k] = clone(x) end
+	return out
+end
+
+test("auction_listings_leave_at_their_end_time", function()
+	local ns, S = loadAddon({ noPEW = true, db = endingDB })
+	local stored = clone(_G.ExactItemCountDB.chars)
+	assertEq(_G.ExactItemCountDB.chars[H.OWN].auctions.firstEnd, 1500)
+
+	-- Nothing has run out yet: every listing counts.
+	assertEq(ns.Get(301, LISTED).sources, { auctions = 5, alts = { Liara = 7 } })
+	assertEq(ns.Get(101, LISTED).total, 2)
+	S.setTime(1499)
+	assertEq(ns.Get(101, LISTED).total, 2)
+
+	-- Exactly at its end the 658 listing is gone; the entry's total is recomputed from
+	-- the group that is left, and the other item level is untouched.
+	S.setTime(1500)
+	local agg = ns.Get(101, LISTED)
+	assertEq(agg.total, 1)
+	assertEq(agg.sources, { auctions = 1 })
+	assertEq(agg.groups[658], nil)
+	assertEq(agg.groups[645].count, 1)
+	assertEq(ns.Get(301, LISTED).total, 12)
+
+	-- The own Acorn stack ends; the alt's is still up.
+	S.setTime(2000)
+	assertEq(ns.Get(301, LISTED).sources, { alts = { Liara = 7 } })
+	assertEq(ns.Get(301, { auctionsOnly = true, alts = false }), nil)
+
+	-- The alt's ends too: the item is in no view and no id universe.
+	S.setTime(2500)
+	assertEq(ns.Get(301, LISTED), nil)
+	assertEq(ns.CollectItemIDs(LISTED), { [101] = true, [302] = true })
+	local _, members, combined = ns.GetByName(301, LISTED)
+	assertEq(#members, 0)
+	assertEq(combined.total, 0)
+
+	S.setTime(3000)
+	assertEq(ns.Get(101, LISTED), nil)
+	assertEq(ns.CollectItemIDs(LISTED), { [302] = true }) -- Birch recorded no end
+
+	-- Reading never rewrites what is stored: the next scan replaces the snapshot whole.
+	assertEq(_G.ExactItemCountDB.chars, stored)
+end)
+
+test("auction_snapshot_retires_after_the_longest_listing", function()
+	-- 48 hours after its scan a snapshot holds nothing that can still be listed. That
+	-- cap is what retires a listing with no recorded end, and it beats a recorded end
+	-- that claims to lie beyond it.
+	local CAP = 48 * HOUR
+	local ns, S = loadAddon({ noPEW = true, db = function(S)
+		local db = endingDB(S)
+		db.chars[H.OWN].auctions.items[101].groups[645].endsAt = 900 + 100 * CAP
+		return db
+	end })
+	S.setTime(900 + CAP - 1)
+	assertEq(ns.Get(302, LISTED).sources, { alts = { Liara = 2 } })
+	assertEq(ns.Get(101, LISTED).total, 1)
+	S.setTime(900 + CAP)
+	assertEq(ns.Get(302, LISTED), nil)
+	assertEq(ns.Get(101, LISTED), nil)
+	assertEq(next((ns.CollectItemIDs(LISTED))), nil)
+
+	-- A snapshot written before end times existed carries none: the same cap retires it.
+	local ns2, S2 = loadAddon({ noPEW = true, db = function(S3)
+		S3.defineItem(301, { name = "Acorn" })
+		return H.db({ chars = { [H.OWN] = H.charStore({
+			auctions = H.dbItems({ { id = 301, count = 47 } }),
+		}) } })
+	end })
+	assertEq(ns2.Get(301, LISTED).total, 47)
+	S2.setTime(900 + 19 * 24 * HOUR)
+	assertEq(ns2.Get(301, LISTED), nil)
+end)
+
+test("auction_end_times_tolerate_hand_edited_data", function()
+	-- Junk in the saved file must never throw inside a read (a tooltip post-call would
+	-- lose its whole section). Each oddity fails toward showing the listing.
+	local function world(edit)
+		return loadAddon({ noPEW = true, db = function(S)
+			local db = endingDB(S)
+			edit(db.chars[H.OWN].auctions, db)
+			return db
+		end })
+	end
+	-- a scan time that is not a number: the cap cannot apply, end times still do
+	local ns, S = world(function(snap) snap.scannedAt = "yesterday" end)
+	S.setTime(900 + 100 * 48 * HOUR)
+	assertEq(ns.Get(301, { auctionsOnly = true }), nil) -- its recorded end has passed
+	ns, S = world(function(snap)
+		snap.scannedAt = "yesterday"
+		snap.firstEnd = nil
+	end)
+	S.setTime(900 + 100 * 48 * HOUR)
+	assertEq(ns.Get(301, { auctionsOnly = true }).total, 5) -- nothing says it ended
+	-- an end that is not a number never ends its group
+	ns, S = world(function(snap) snap.items[301].groups[0].endsAt = "soon" end)
+	S.setTime(2600)
+	assertEq(ns.Get(301, { auctionsOnly = true }).total, 5)
+	assertEq(ns.Get(101, { auctionsOnly = true }).total, 1)
+	-- a firstEnd that is not a number hands the stored table out unfiltered
+	ns, S = world(function(snap) snap.firstEnd = "soon" end)
+	S.setTime(2600)
+	assertEq(ns.Get(301, { auctionsOnly = true }).total, 5)
+	-- a snapshot with no items table is skipped, for the current character and for alts
+	ns = world(function(snap, db)
+		snap.items = nil
+		db.chars["Liara-RealmA"].auctions.items = "gone"
+	end)
+	assertEq(ns.Get(301, LISTED), nil)
+	assertEq(next((ns.CollectItemIDs(LISTED))), nil)
+end)
+
+test("auction_end_times_hold_the_aggregation_invariants", function()
+	-- At every instant, with alts in or out and an alt hidden: the total equals the sum
+	-- of its sources and of its groups, each group's sources sum to its count, and no
+	-- zero is ever recorded -- including the instants between two end times.
+	local ns, S = loadAddon({ noPEW = true, db = endingDB })
+	local seen = 0
+	for _, t in ipairs({ 1000, 1500, 1999, 2000, 2500, 3000, 900 + 48 * HOUR }) do
+		S.setTime(t)
+		for _, alts in ipairs({ true, false }) do
+			for _, hidden in ipairs({ false, { ["Liara-RealmA"] = true } }) do
+				local f = { auctionsOnly = true, alts = alts, hiddenChars = hidden or nil }
+				for _, id in ipairs({ 101, 301, 302 }) do
+					local agg = ns.Get(id, f)
+					if agg then
+						seen = seen + 1
+						assertTrue(agg.total > 0, "an aggregate exists only above zero")
+						assertEq(H.sumSources(agg.sources), agg.total, "sources sum at " .. t)
+						H.assertNoZeros(agg.sources)
+						local groupSum = 0
+						for _, group in pairs(agg.groups) do
+							groupSum = groupSum + group.count
+							assertEq(H.sumSources(group.sources), group.count, "group sources at " .. t)
+							H.assertNoZeros(group.sources)
+						end
+						assertEq(groupSum, agg.total, "groups sum at " .. t)
+					end
+					local _, members, combined = ns.GetByName(id, f)
+					local memberSum = 0
+					for _, m in ipairs(members) do memberSum = memberSum + m.total end
+					assertEq(memberSum, combined.total, "members sum at " .. t)
+					assertEq(H.sumSources(combined.sources), combined.total, "combined sources at " .. t)
+				end
+			end
+		end
+	end
+	assertTrue(seen > 10, "the walk saw live listings, not only empty views")
 end)
 
 -- ---------------------------------------------------------------- mail scans
@@ -1104,6 +1499,76 @@ test("cancel_credit_on_auction_canceled", function()
 	assertEq(#own.mailPending, 1)
 end)
 
+test("cancel_credit_keeps_the_listings_item_level", function()
+	-- The listing's link carries no item level of its own: the credit is still filed
+	-- under the level the listing's item key named.
+	local _, S = loadAddon({ setup = function(S)
+		S.defineItem(101, { name = "Forged Chest", equipLoc = "INVTYPE_CHEST" })
+	end })
+	local link = S.link(101, "plain")
+	S.ownedAuctions = {
+		{ auctionID = 21, itemKey = { itemID = 101, itemLevel = 658 }, quantity = 1, itemLink = link },
+	}
+	S.fire("AUCTION_HOUSE_SHOW")
+	_G.C_AuctionHouse.CancelAuction(21)
+	S.fire("AUCTION_CANCELED", 21)
+	local credit = _G.ExactItemCountDB.chars[H.OWN].mailPending[1].items[101]
+	assertEq(credit.total, 1)
+	assertEq(credit.groups[658].count, 1)
+	assertEq(credit.groups[658].link, link)
+end)
+
+test("cancel_credit_of_a_linkless_stack_carries_a_representative_link", function()
+	-- A cancelled stack that was listed with no hyperlink: its mail credit borrows a link
+	-- for the entry (so the name and tier resolve after a relog), on both commit paths.
+	-- The borrowed link stays out of the group and does not pick the item level.
+	local _, S = loadAddon({ setup = function(S)
+		S.defineItem(301, { name = "Acorn", ilvl = 55 })
+		S.defineItem(302, { name = "Birch", ilvl = 55 })
+	end })
+	local sample = S.link(302, "sample", { ilvl = 55 })
+	S.sampleLinks[302] = sample
+	S.ownedAuctions = {
+		{ auctionID = 11, itemKey = { itemID = 301, itemLevel = 0 }, quantity = 40 },
+		{ auctionID = 12, itemKey = { itemID = 302, itemLevel = 0 }, quantity = 8 },
+	}
+	S.fire("AUCTION_HOUSE_SHOW")
+	local own = _G.ExactItemCountDB.chars[H.OWN]
+	-- keyed commit: the cancel event names the listing
+	_G.C_AuctionHouse.CancelAuction(11)
+	S.fire("AUCTION_CANCELED", 11)
+	local credit = own.mailPending[1].items[301]
+	assertEq(credit.link, S.link(301, "info"))
+	assertEq(credit.groups[0].count, 40)
+	assertEq(credit.groups[0].link, nil)
+	assertEq(credit.groups[55], nil)
+	-- sweep commit: a junk payload, then the listing gone from a complete refresh
+	_G.C_AuctionHouse.CancelAuction(12)
+	S.fire("AUCTION_CANCELED", 1)
+	S.ownedAuctions = {}
+	S.fire("OWNED_AUCTIONS_UPDATED")
+	credit = own.mailPending[2].items[302]
+	assertEq(credit.link, sample)
+	assertEq(credit.groups[0].count, 8)
+	assertEq(credit.groups[0].link, nil)
+end)
+
+test("cancel_with_auction_house_closed_records_nothing", function()
+	-- A CancelAuction call while the AH is not open (never opened, or closed again) must
+	-- not leave an intent behind for a later cancel event to commit.
+	local _, S = loadAddon({ setup = function(S) S.defineItem(301, { name = "Acorn" }) end })
+	S.ownedAuctions = { { auctionID = 11, itemKey = { itemID = 301 }, quantity = 40 } }
+	local own = _G.ExactItemCountDB.chars[H.OWN]
+	_G.C_AuctionHouse.CancelAuction(11)
+	S.fire("AUCTION_CANCELED", 11)
+	assertEq(own.mailPending, nil)
+	S.fire("AUCTION_HOUSE_SHOW")
+	S.fire("AUCTION_HOUSE_CLOSED")
+	_G.C_AuctionHouse.CancelAuction(11)
+	S.fire("AUCTION_CANCELED", 11)
+	assertEq(own.mailPending, nil)
+end)
+
 test("commodity_cancel_credit_via_owned_refresh", function()
 	-- The in-game reality for STACKABLE listings: AUCTION_CANCELED fires with a junk
 	-- low payload (observed: 1), never the real auctionID -- the commit rides the
@@ -1419,6 +1884,17 @@ test("get_auctions_only_scope", function()
 	agg = ns.Get(101, { auctionsOnly = true, alts = true, hiddenChars = { ["Liara-RealmA"] = true } })
 	assertEq(agg.total, 1)
 	assertEq(agg.sources, { auctions = 1 })
+end)
+
+test("auction_scope_never_visits_the_shared_bank", function()
+	-- The shared bank cannot hold listings. Even a filter that asks for it by name gets
+	-- none of its counts in the auction scope (the world's warband holds 4 of the item).
+	local ns = loadAddon({ noPEW = true, db = worldDB })
+	local agg = ns.Get(101, { auctionsOnly = true, warband = true, alts = true })
+	assertEq(agg.total, 3)
+	assertEq(agg.sources, { auctions = 1, alts = { Liara = 2 } })
+	local ids = ns.CollectItemIDs({ auctionsOnly = true, warband = true, alts = true })
+	assertEq(ids, { [101] = true })
 end)
 
 test("auctions_never_leak_into_normal_scope", function()
@@ -1798,7 +2274,38 @@ test("itemname_warm_cold_and_missing", function()
 	local ns, S = loadAddon({ noPEW = true })
 	S.defineItem(301, { name = "Acorn" })
 	assertEq(ns.ItemName(301, nil), "Acorn") -- session cache first
+	-- ...and it outranks a stored link's bracket text when both answer
+	assertEq(ns.ItemName(301, S.link(301, "old", { name = "Stale Name" })), "Acorn")
 	local coldLink = S.link(999, "x", { name = "Mystery Cache Item" })
 	assertEq(ns.ItemName(999, coldLink), "Mystery Cache Item") -- bracket-name fallback
 	assertEq(ns.ItemName(998, nil), nil) -- neither resolves: no join key
+	-- A quality item's link carries its tier icon inside the brackets, after the name:
+	-- the name is what comes before it, the same for every tier.
+	local gold = S.qualityLink(997, "g", 2, { name = "Void-Tempered Leather" })
+	local silver = S.qualityLink(996, "s", 1, { name = "Void-Tempered Leather" })
+	assertTrue(gold:find("Leather |A:", 1, true) ~= nil, "the fixture link carries the markup")
+	assertEq(ns.ItemName(997, gold), "Void-Tempered Leather")
+	assertEq(ns.ItemName(996, silver), ns.ItemName(997, gold))
+end)
+
+test("getbyname_real_shaped_cold_link_joins_by_name", function()
+	-- The hovered tier is cached, its sibling is not: the sibling's name comes from its
+	-- stored link, icon markup and all, and must still equal the cached bare name.
+	local ns = loadAddon({ noPEW = true, db = function(S)
+		S.defineItem(201, { name = "Rousing Fiber", reagent = 1 })
+		return H.db({ chars = {
+			[H.OWN] = H.charStore({ bags = H.dbItems({
+				{ id = 201, count = 3, link = S.qualityLink(201, "s", 1) },
+			}) }),
+			["Liara-RealmA"] = H.charStore({ bags = H.dbItems({
+				-- 202 is never defined: only its link can name it
+				{ id = 202, count = 5, link = S.qualityLink(202, "g", 2, { name = "Rousing Fiber" }) },
+			}) }),
+		} })
+	end })
+	local name, members, combined = ns.GetByName(201)
+	assertEq(name, "Rousing Fiber")
+	assertEq(#members, 2)
+	assertEq(combined.total, 8)
+	assertEq(combined.sources, { bags = 3, alts = { Liara = 5 } })
 end)

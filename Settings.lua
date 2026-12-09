@@ -26,8 +26,9 @@ local DEFAULTS = {
 	auctionsMode = "always",   -- the "On auction" sub-section (never part of the owned total)
 	altAuctions = false,       -- include other characters' listings in it. Off by default:
 	                           -- an alt's listings are the stalest data the addon holds
-	                           -- (they sell while offline and only heal when that alt next
-	                           -- visits the AH), so showing them is an informed opt-in.
+	                           -- (they sell while offline, and until their time runs out
+	                           -- only that alt's next AH visit corrects them), so showing
+	                           -- them is an informed opt-in.
 	modifier    = "ALT",       -- "SHIFT" | "ALT" | "CTRL". Alt, not Shift: Shift doubles as
 	                           -- the game's item-compare key, so a Shift-gated source would
 	                           -- flip every time gear is compared. Only fresh installs get

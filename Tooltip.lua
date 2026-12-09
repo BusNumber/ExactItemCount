@@ -62,6 +62,15 @@ local function GetQuality(link, isGear)
 	return nil
 end
 
+-- What GetQuality is asked about when no hyperlink is in hand: the bare item, as an item
+-- string (the lookups are string-typed). That is enough for a reagent or a crafted
+-- consumable, whose tier belongs to its itemID. A crafted piece's rank lives in its
+-- link's bonus IDs and cannot be read this way, which is why only the non-gear paths
+-- use it.
+local function ItemRef(link, itemID)
+	return link or ("item:" .. itemID)
+end
+
 local function StarIcon(atlas)
 	return CreateAtlasMarkup(atlas, 16, 16)
 end
@@ -343,26 +352,29 @@ local function ComputeAggregate(itemID, link, filter)
 	local _, _, _, itemEquipLoc = GetItemInfoInstant(link or itemID)
 	local agg = { isGear = ns.IsGearEquipLoc(itemEquipLoc) }
 	if not agg.isGear then
-		agg.tier, agg.atlas = GetQuality(link, false)
+		-- No link in hand (a tooltip that names only the id, or the chat search seeding
+		-- from an entry stored without one): the item itself is asked.
+		agg.tier, agg.atlas = GetQuality(ItemRef(link, itemID), false)
 	end
 	if agg.tier then
 		-- Membership on top of the name join: a sibling counts only if its tier resolves
-		-- right now, so an id whose stored link can't produce a quality (cold cache -- an
-		-- alt-owned itemID this session has never seen -- or an unrelated same-name item)
-		-- contributes neither a row nor a total share; the data layer applies the same
-		-- all-or-nothing rule it uses for filtered-out sources. Resolved tiers are kept
-		-- so the renderer works from the exact set that built the total. Rejected ids get
-		-- their item data requested -- a later hover then includes them.
+		-- right now, so an id whose stored link -- or, stored without one, the item
+		-- itself -- can't produce a quality (cold cache: an alt-owned itemID this session
+		-- has never seen; or an unrelated same-name item, which has no tier however it is
+		-- asked) contributes neither a row nor a total share; the data layer applies the
+		-- same all-or-nothing rule it uses for filtered-out sources. Resolved tiers are
+		-- kept so the renderer works from the exact set that built the total. Rejected ids
+		-- get their item data requested -- a later hover then includes them.
 		local tier, atlas = agg.tier, agg.atlas
 		local tiers = {}
 		local function accept(id, repLink)
 			if id == itemID then
-				-- The item this aggregate is for; its tier already resolved from the
-				-- link in hand, so it can never drop out of its own total.
+				-- The item this aggregate is for; its tier already resolved above, so
+				-- it can never drop out of its own total.
 				tiers[id] = { tier, atlas }
 				return true
 			end
-			local t, a = GetQuality(repLink, false)
+			local t, a = GetQuality(ItemRef(repLink, id), false)
 			if t then
 				tiers[id] = { t, a }
 				return true
@@ -491,8 +503,8 @@ local function OnItemTooltip(tooltip, data)
 	-- under nil settings: a nil filter would visit the NORMAL stores. Alts join only when
 	-- the opt-in checkbox is on AND the alts tri-state passes (already modifier-folded in
 	-- `filter`); the default is the current character only -- an alt's listings are the
-	-- stalest data the addon holds (they change while offline and only heal when that alt
-	-- next visits the AH).
+	-- stalest data the addon holds (they sell while offline, and until their time runs
+	-- out only that alt's next AH visit corrects them).
 	local includeAlts = (s ~= nil and s.altAuctions and filter.alts) or false
 	local auctionAgg
 	if not s or SourceEnabled(s.auctionsMode, modDown) then
@@ -630,12 +642,28 @@ end
 -- non-zero (zero listings is the norm for nearly every item -- the tooltip's own
 -- non-zero-only rule). A separate count after the em dash: the two scopes never merge
 -- into one number, and a line can legitimately read ": 0" before a non-zero tail (an
--- item that is 100% listed).
-local function AuctionTail(itemID, repLink, auctionFilter)
-	local agg = ComputeAggregate(itemID, repLink, auctionFilter)
+-- item that is 100% listed). `agg` is the item's aggregate in the auction scope.
+local function AuctionTail(agg)
 	if agg.total == 0 then return "" end
 	return C(DIM, EMDASH .. L.CHAT_ON_AUCTION .. ": ") .. C(WHITE, tostring(agg.total))
 		.. LeadSuffix(agg, CHAT_OPTS)
+end
+
+-- A link the way a chat line prints it: its name without the quality icon the game
+-- writes into it. The count beside it is everything under that name (every tier of a
+-- quality good, every rank and item level of a piece of gear), and the icon would claim
+-- it all for one of them. Only the displayed name changes: the link still opens its
+-- item, and the client writes the full name back when a player re-links it from chat
+-- (observed in game).
+local function UnmarkedLink(link)
+	return (link:gsub("%s*|A.-|a", ""))
+end
+
+-- What a result line calls its item: the link (it renders itself, clickable and
+-- quality-colored -- never wrap it in C()), or the plain name for an entry stored
+-- without one.
+local function ChatLabel(link, name)
+	return link and UnmarkedLink(link) or C(WHITE, name)
 end
 
 local function PrintUsage()
@@ -648,13 +676,15 @@ local function RunFind(rawQuery)
 	-- A pasted item link is an exact ask, so it always gets one answer line -- a 0 is
 	-- the answer (the zero-total tooltip rule's chat twin); no guardrails apply. The
 	-- aggregate is the hovered path's own: a quality good answers its name-group
-	-- combined total, exactly like its tooltip.
+	-- combined total, exactly like its tooltip, and so the echoed link loses its
+	-- quality icon like any other label.
 	local link = rawQuery:match("|Hitem:.-|h%[.-%]|h")
 	local linkID = link and GetItemInfoInstant(link)
 	if linkID then
 		local agg = ComputeAggregate(linkID, link, ownedFilter)
-		Chat(ChatHeader("") .. link .. C(WHITE, ": " .. tostring(agg.total))
-			.. LeadSuffix(agg, CHAT_OPTS) .. AuctionTail(linkID, link, auctionFilter))
+		Chat(ChatHeader("") .. UnmarkedLink(link) .. C(WHITE, ": " .. tostring(agg.total))
+			.. LeadSuffix(agg, CHAT_OPTS)
+			.. AuctionTail(ComputeAggregate(linkID, link, auctionFilter)))
 		return
 	end
 
@@ -668,9 +698,10 @@ local function RunFind(rawQuery)
 
 	-- The id universe: every owned store PLUS the auction stores -- an item that is
 	-- 100% listed must still match (owned-only would answer "no matches" while a stack
-	-- sits on the AH). Owned representatives win; auction-only ids may carry a nil
-	-- commodity link and then resolve by cached name or not at all (the same accepted
-	-- failure mode the sibling join has).
+	-- sits on the AH). Owned representatives win; an auction-only id stored with no
+	-- link at all resolves by cached name or not at all (the same accepted failure
+	-- mode the sibling join has). A listing past its end time is in neither universe:
+	-- the data layer no longer hands it out.
 	local ids, repLinks = ns.CollectItemIDs(ownedFilter)
 	local aIds, aLinks = ns.CollectItemIDs(auctionFilter)
 	for id in pairs(aIds) do
@@ -688,10 +719,17 @@ local function RunFind(rawQuery)
 
 	-- One line per match, where a quality good's whole name-group is ONE match: the
 	-- seed's aggregate joins its siblings, which are then consumed so the group can't
-	-- print twice. Consumption comes from agg.members -- the accepted set -- so an
-	-- unrelated namesake or a cold-cache sibling rejected by the tier predicate stays
-	-- unconsumed and prints its own disjoint line (the all-or-nothing rule keeps the
-	-- totals from double-counting; the printed links disambiguate).
+	-- print twice. A sibling can be owned, listed, or both, and each scope joins on its
+	-- own, so the members of BOTH aggregates are consumed -- a tier that is only listed
+	-- would otherwise seed the same group a second time. Consumption comes from the
+	-- accepted sets, so an unrelated namesake or a cold-cache sibling rejected by the
+	-- tier predicate stays unconsumed and prints its own disjoint line (the
+	-- all-or-nothing rule keeps the totals from double-counting; the popups
+	-- disambiguate).
+	-- A group's label is the seed's link, or -- the seed stored without one -- that of
+	-- its lowest-numbered sibling that has one: the printed name carries no tier, so
+	-- any member's link names the group equally well. The aggregates are always built
+	-- from the seed's own link, never the borrowed one.
 	local consumed, results = {}, {}
 	for _, id in ipairs(sorted) do
 		if not consumed[id] then
@@ -699,14 +737,26 @@ local function RunFind(rawQuery)
 			local folded = name and ns.FoldCase(name)
 			if folded and folded:find(needle, 1, true) then
 				local agg = ComputeAggregate(id, repLinks[id], ownedFilter)
+				local label = repLinks[id]
+				local auctionAgg
 				if agg.tier then
+					auctionAgg = ComputeAggregate(id, repLinks[id], auctionFilter)
 					consumed[id] = true
-					for _, member in ipairs(agg.members) do
-						consumed[member.itemID] = true
+					local lender
+					for _, members in ipairs({ agg.members, auctionAgg.members or {} }) do
+						for _, member in ipairs(members) do
+							local sibling = member.itemID
+							consumed[sibling] = true
+							if repLinks[sibling] and (not lender or sibling < lender) then
+								lender = sibling
+							end
+						end
 					end
+					label = label or (lender and repLinks[lender])
 				end
 				results[#results + 1] = {
-					id = id, name = name, link = repLinks[id], agg = agg,
+					id = id, name = name, link = repLinks[id], label = label, agg = agg,
+					auctionAgg = auctionAgg, -- nil for a plain item: built when it prints
 					exact = folded == needle,
 				}
 			end
@@ -728,10 +778,9 @@ local function RunFind(rawQuery)
 	Chat(ChatHeader((found == 1 and L.CHAT_MATCH_ONE or L.CHAT_MATCH_MANY):format(found, q)))
 	for i = 1, math.min(found, FIND_MAX_RESULTS) do
 		local r = results[i]
-		-- A stored link renders itself (clickable, quality-colored -- never wrap it in
-		-- C()); a linkless entry falls back to the plain name.
-		Chat("  " .. (r.link or C(WHITE, r.name)) .. C(WHITE, ": " .. tostring(r.agg.total))
-			.. LeadSuffix(r.agg, CHAT_OPTS) .. AuctionTail(r.id, repLinks[r.id], auctionFilter))
+		Chat("  " .. ChatLabel(r.label, r.name) .. C(WHITE, ": " .. tostring(r.agg.total))
+			.. LeadSuffix(r.agg, CHAT_OPTS)
+			.. AuctionTail(r.auctionAgg or ComputeAggregate(r.id, r.link, auctionFilter)))
 	end
 	if found > FIND_MAX_RESULTS then
 		Chat("  " .. C(DIM, L.CHAT_MORE:format(found - FIND_MAX_RESULTS)))

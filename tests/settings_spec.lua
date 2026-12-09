@@ -143,6 +143,37 @@ test("settings_table_identity_binding", function()
 		"the list-all checkbox registers as a proxy setting")
 end)
 
+test("characters_page_shows_every_scan_age", function()
+	-- One age per snapshot kind, in the order bags, bank, mail, auctions. A snapshot that
+	-- was never taken reads "never"; an old one keeps showing how old it is.
+	local NOW = 1000000
+	local DOT = " \194\183 "
+	local _, S = loadAddon({ noPEW = true,
+		setup = function(S) S.setTime(NOW) end,
+		db = function()
+			local own = H.charStore({ bags = {}, bank = {}, mail = {}, auctions = {} })
+			own.bags.scannedAt = NOW - 30
+			own.bank.scannedAt = NOW - 5 * 60
+			own.mail.scannedAt = NOW - 3 * 3600
+			own.auctions.scannedAt = NOW - 2 * 86400
+			local liara = H.charStore({ auctions = {} })
+			liara.auctions.scannedAt = NOW - 40 * 86400
+			return H.db({ chars = { [H.OWN] = own, ["Liara-RealmA"] = liara } })
+		end })
+	-- The Characters page builds its rows when its frame is shown.
+	local frames = {}
+	for i, f in ipairs(S.frames) do frames[i] = f end
+	for _, f in ipairs(frames) do
+		if f.scripts.OnShow then f.scripts.OnShow(f) end
+	end
+	local shown = {}
+	for _, text in ipairs(S.ui) do shown[H.strip(text)] = true end
+	assertTrue(shown["bags just now" .. DOT .. "bank 5m ago" .. DOT .. "mail 3h ago"
+		.. DOT .. "auctions 2d ago"], "the current character's four ages")
+	assertTrue(shown["bags never" .. DOT .. "bank never" .. DOT .. "mail never"
+		.. DOT .. "auctions 40d ago"], "an alt scanned only at the auction house")
+end)
+
 test("slash_and_popup_registered", function()
 	loadAddon({ noPEW = true })
 	assertEq(_G.SLASH_EXACTITEMCOUNT1, "/eic")

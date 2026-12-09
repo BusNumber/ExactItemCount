@@ -71,7 +71,8 @@ Crafted items: 12 (bags 4 · Liara 8)
 
 **Items you're selling** — active auction listings show as their own `On auction` line
 with the same breakdown, never mixed into the owned total (a listed item is only yours
-if it doesn't sell). By default this covers the character you're playing (a plain
+if it doesn't sell). A listing stops counting once its time is up, whether it sold or
+is on its way back to you. By default this covers the character you're playing (a plain
 `On auction: N`); a checkbox adds your other characters' listings, splitting each count
 into `yours` plus their names:
 
@@ -115,9 +116,10 @@ Total items owned: 14 (bags 6 · bank 3 · Liara 5)
 **Search from chat** — no item in hand? `/eic find <name>` searches everything the
 addon has scanned and prints the matches with the same where-is-it breakdown (every alt
 named). Type part of a name, or shift-click an item link into the command for an exact
-answer. Results are clickable — click one for the full tooltip breakdown. Your auction
-listings show as a separate `on auction` count after the owned one, same rule as on
-tooltips:
+answer. Each result is one line with everything you have under that name, every quality
+and rank counted together. Results are clickable — click one for the full tooltip
+breakdown. Your auction listings show as a separate `on auction` count after the owned
+one, same rule as on tooltips:
 
 ```
 Exact Item Count — 2 matches for "hide":

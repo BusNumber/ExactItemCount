@@ -103,6 +103,11 @@ protected only by this list.
   bookkeeping, no cache of aggregated views.
 - **In-transit credits fail toward "not recorded".** An ambiguous signal may only shrink
   a credit, and the next full inbox scan supersedes them all (see [Mail](#mail)).
+- **A listing counts only until its time is up.** Past that it is skipped where the
+  stores are iterated, and the stored snapshot is left whole. One whose remaining time
+  is not known stays until the longest listing the game offers has passed since the
+  listings were last seen: a listing can overstay, never leave early (see
+  [On auction](#on-auction)).
 - **Stored data is language-free and rebuildable**; `settings` is the only real user
   data (see [Versioning policy](#versioning-policy)).
 - **In Forever, a character on another ruleset counts nowhere**, and one whose ruleset
@@ -116,6 +121,10 @@ protected only by this list.
 - **Gear means "has an equip slot"**, not an item class and not "has an item level".
 - **The current character's bags always count** and have no setting. Other characters
   are a name plus one combined number.
+- **A chat line names its item without a quality mark.** Its count is everything under
+  that name (every quality, rank and item level), so the name must not single one out;
+  the split is the tooltip's job (see
+  [The `/eic find` chat command](#the-eic-find-chat-command)).
 - **Silent and read-only.** The addon prints to chat only in reply to a typed `/eic`
   command, opens no windows of its own, and calls nothing protected, so it cannot taint
   Blizzard's UI. (Midnight's "Secret Values" restrict unit data on tainted paths, not
@@ -149,12 +158,15 @@ protected only by this list.
   ([Recipes](#recipes)).
 - Merging auction listings into the grand total, even as an option
   ([On auction](#on-auction)).
+- A line for ended listings, a setting to keep them showing, and counting them as mail
+  ([On auction](#on-auction)).
 - A separate checkbox for alts' mail, and a grace window that lets a credit outlive an
   inbox scan ([Mail](#mail)).
 - Source-major lines such as `Bags: N` per location
   ([The location suffix](#the-location-suffix)).
 - Shift as the default modifier key ([Settings](#settings)).
-- A search window ([The `/eic find` chat command](#the-eic-find-chat-command)).
+- A search window, and one `/eic find` line per quality
+  ([The `/eic find` chat command](#the-eic-find-chat-command)).
 - English phrases as string keys, and locale files that skip themselves on the wrong
   client ([Localization](#localization)).
 - Caching aggregated views, and writing migration code
@@ -241,15 +253,17 @@ even at 0), the rest dim.
 Membership in the name join requires the sibling's tier to **resolve at render time**: a
 name-matched itemID whose quality can't be resolved contributes neither a row nor a
 share of the total (the same all-or-nothing rule filtered-out sources follow), so the
-grand total equals the sum of the rows whatever the item cache holds. That drops two
-kinds of id: an unrelated same-name item — duplicate item names exist across expansions,
-and a non-quality namesake must not inflate a reagent's total — and, transiently, a
-genuine sibling owned only by an alt whose item data this session hasn't loaded yet. For
-the latter the addon asks the client to load that item's data (once per session per
-item) so a later hover includes it; the hovered item itself is always a member, its tier
-having just resolved from the hovered link. In the rare event two itemIDs share both
-name and tier, they merge into one row — counts **and** location sources, so every
-suffix still sums to its row.
+grand total equals the sum of the rows whatever the item cache holds. The tier is read
+from the sibling's stored link, or from the item itself where no link was stored. That
+drops two kinds of id: an unrelated same-name item — duplicate item names exist across
+expansions, and a non-quality namesake must not inflate a reagent's total — and,
+transiently, a genuine sibling owned only by an alt whose item data this session hasn't
+loaded yet. For the latter the addon asks the client to load that item's data (once per
+session per item) so a later hover includes it; the hovered item itself is always a
+member, its tier having just resolved from the hovered link (or from the item itself,
+for a hover that carries no link). In the rare event two itemIDs share both name and
+tier, they merge into one row — counts **and** location sources, so every suffix still
+sums to its row.
 
 ### Plain items
 
@@ -356,13 +370,21 @@ On auction: 3 (yours 1 · Liara 2)
   other character has any".
 - **Alts' listings are opt-in** (`altAuctions` checkbox, default **off**): an alt's
   auction snapshot is the stalest data the addon holds — its listings sell while you're
-  offline and only heal when that alt next visits the AH — so the default section is
-  the current character only. When enabled, alts still follow the *Other characters*
-  tri-state and the hidden-character flags.
+  offline, and until their time runs out only that alt's next AH visit corrects the
+  count — so the default section is the current character only. When enabled, alts
+  still follow the *Other characters* tri-state and the hidden-character flags.
 - **Sold (uncollected) listings are excluded** by status — the item is gone, the
   proceeds arrive as gold via mail; an absent status field never drops a listing.
-  Expired/cancelled listings return through the mailbox and drop off the count at the
-  next AH visit.
+  A cancelled listing returns through the mailbox and drops off the count at the next
+  refresh of your listings.
+- **A listing counts only until its time is up.** By then it has either sold or come
+  back by mail, and in both cases nothing is listed any more, so it leaves `On auction`
+  at that moment instead of waiting for the next AH visit. The addon cannot tell which
+  of the two happened, so the item is moved nowhere: one that came back counts as
+  `mail` once that character has opened a mailbox. Listings of one item at one item
+  level leave together, when the last of them runs out, and a listing whose remaining
+  time is not known stays until the longest listing the game offers has passed since
+  the listings were last seen — a listing can overstay, never leave early.
 - Listings carry **no upgrade track** (no readable tooltip data at the AH), so gear
   rows fall back to the trackless `ilvl X:` form — except a row matching the hovered
   variant, which borrows the hovered tooltip's own track badge (it *is* the same
@@ -375,6 +397,12 @@ On auction: 3 (yours 1 · Liara 2)
   demand appears. (A separate auction iterator was likewise rejected — the
   auction scope reuses the one store iterator's handling of alts, which must never drift
   into two copies.)
+- **A line for ended listings, or a setting for them, is rejected** too. An
+  `Auction ended: N` line could only mean "sold, or waiting in your mail": a maybe, in
+  a section where every other number is a count. A setting to keep ended listings
+  showing would have one useful position, because the other shows listings that no
+  longer exist. And counting an ended listing as `mail` would be wrong every time it
+  sold, inside the one total that must never guess.
 - The `Crafted items` block keeps meaning *owned* product only; a product-listings
   line on recipes is a possible future refinement, deliberately not implied here.
 
@@ -453,10 +481,15 @@ Accepted staleness, all bounded:
   visit after delivery. This is deliberate: any grace window that let a credit outlive
   an inbox scan could double-count the delivered stack inside one `mail` token, and a
   brief undercount heals where an inflated "owned" misleads.
-- A failed **or freshly cancelled** auction listing returned by mail can briefly show
-  under both `On auction` (the stale listings snapshot) and `mail`. The two scopes never
-  mix in one number, a cancel triggers a refresh of your listings so its case usually
-  heals immediately, and the next auction-house visit heals the rest.
+- A freshly cancelled auction listing returned by mail can briefly show under both
+  `On auction` (the stale listings snapshot) and `mail`; so can one that ran out while
+  its remaining time was not known. The two scopes never mix in one number, a cancel
+  triggers a refresh of your listings so its case usually heals immediately, and the
+  next auction-house visit heals the rest.
+- A listing that ran out unsold is counted nowhere from its end time until that
+  character next opens a mailbox: it has left `On auction`, and the returned item is
+  not known to be in the mail until the inbox is read. An undercount, which the
+  mailbox visit heals.
 - A commodity credit's *quantity* starts as the requested amount. A partial fill whose
   "you won" notice never arrives overcounts until the next inbox scan; and the notice
   names the item only by its display name, which quality tiers share, so back-to-back
@@ -635,23 +668,40 @@ otherwise.
   display setting: `hiddenChars` (the Characters-page eye; hiding a character is
   data-level intent, not display gating) and, in Forever, the ruleset (a character on
   another one holds nothing that can reach you — see
-  [Game versions](#game-versions)). Chat output is a snapshot — no modifier gating and
-  no live update.
+  [Game versions](#game-versions)). A listing past its end time is not found either:
+  that is the data's own rule, the same in every view, not a gate (see
+  [On auction](#on-auction)). Chat output is a snapshot — no modifier gating and no
+  live update.
 - **Output**: a header (`Exact Item Count — 3 matches for "hide":`), then one line per
-  match: the stored representative link (clickable — clicking opens the chat-link
-  popup, which already carries the full tooltip section, breakdown rows included), or
-  the plain name when no link was ever stored (linkless commodity entries), then the
-  count and the standard location suffix. Suffix options are fixed for chat, never the
-  tooltip's modifier-gated ones: suffix always on, every alt named (`altsDetail`
-  forced to `"all"` — find *is* the which-alt surface), banks unmerged.
+  match: the item's name as a link (clickable — clicking opens the chat-link popup,
+  which already carries the full tooltip section, breakdown rows included), or as
+  plain text when no link was ever stored (a listed stack the game supplied no link
+  for, seen before that item's data had loaded), then the count and the standard
+  location suffix. Suffix options are fixed for chat, never the tooltip's
+  modifier-gated ones: suffix always on, every alt named (`altsDetail` forced to
+  `"all"` — find *is* the which-alt surface), banks unmerged.
+- **The name carries no quality mark.** The game writes a quality's icon into the name
+  of its link, and a line's count is everything under the name: every quality of a
+  good, every rank and item level of a piece of gear. Left in, the icon would claim
+  the whole count for one of them (twelve silver and one gold reading as thirteen
+  beside the silver star), so it is taken out of the printed name, on a linked ask's
+  answer too. The link behind the name is still one variant's, so the popup opens on
+  that variant; the counts in it are the same whichever it is.
 - **One line per match** means a quality good's whole name-group is one match: the
   seed id's aggregate joins its tier siblings (the tooltip's own accept predicate),
-  which are then consumed so the group can't print twice. A same-name id *rejected*
-  by the tier predicate — an unrelated cross-expansion namesake, or a cold-cache
-  sibling — stays unconsumed and prints its own disjoint line: all-or-nothing keeps
-  the totals from double-counting, the printed links disambiguate, and a rejected
-  cold sibling still gets the cache-priming request so a later search heals. The id
-  iteration is sorted, so the lowest matched id seeds a group deterministically.
+  owned and listed alike, which are then consumed so the group can't print twice. A
+  same-name id *rejected* by the tier predicate — an unrelated cross-expansion
+  namesake, or a cold-cache sibling — stays unconsumed and prints its own disjoint
+  line: all-or-nothing keeps the totals from double-counting, the popups
+  disambiguate, and a rejected cold sibling still gets the cache-priming request so a
+  later search heals. The id iteration is sorted, so the lowest matched id seeds a
+  group deterministically, and the link behind the name is the seed's, or that of the
+  lowest-numbered sibling that has one.
+- **One line per quality is rejected.** It answers "how many gold" without a click,
+  but it splits the places across lines, leaves the total to be added up by hand, and
+  cannot be the rule for gear: a crafted piece exists at several ranks and item
+  levels, and a line for each would bury the answer. The total in chat and the split
+  one click away is the one rule that holds for every kind of item.
 - **Listings**: the search universe is the owned stores **plus** the auction stores —
   an item that is 100% listed must still match (owned-only would answer "no matches"
   while a stack sits on the AH). Per printed line, a dim ` — on auction: N (…)` tail
@@ -768,6 +818,8 @@ A few properties of the seams are design decisions rather than implementation de
 - **The filter is applied in one place**, the single iterator over the stores, which is
   also the only place a character's full `Name-Realm` key is in hand. That is what keeps
   every total equal to the sum of what is displayed under any combination of settings.
+- **What has run out is skipped there too**: an in-transit credit past its prune age and
+  a listing past its end time never reach a view, whatever the stored data still holds.
 - **The auction scope is a mode of that same iterator**, not a second one: the normal
   path never visits auction stores at all, so listings cannot leak into an owned number,
   and the two paths can never drift apart.
@@ -783,7 +835,8 @@ each, are in `Settings.lua`.
 - **One snapshot shape for every source** (bags, bank, warband bank, equipped, mail,
   auctions): counts per item, grouped by item level, with a representative link kept
   per group so crafting quality and item name can be resolved lazily at display time.
-  That keeps the scans cheap.
+  That keeps the scans cheap. A listings snapshot also keeps, per group, when the last
+  of its listings runs out.
 - **The current character's scan writes straight into its own entry.** The saved data
   is the single source of truth: an alt's session reads this character exactly the way
   this session reads alts.

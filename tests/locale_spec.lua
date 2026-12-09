@@ -481,9 +481,11 @@ local function pseudoWorld(S)
 		equipped = H.dbItems({ { id = 101, count = 1, ilvl = 658, link = links.r5 } }),
 		mail = H.dbItems({ r4(1) }),
 		auctions = H.dbItems({ { id = 101, count = 1, ilvl = 658, link = links.r5 } }),
+		auctionsAt = NOW - 90000,
 	})
-	-- One snapshot per scan-age wording: seconds, minutes, hours; the auctions snapshot
-	-- keeps the fixture default (days old) and the alts below have never seen a bank.
+	-- One snapshot per scan-age wording: seconds, minutes, hours; the auctions snapshot is
+	-- a day old (old enough for the "days" wording, young enough that its listings still
+	-- count) and the alts below have never seen a bank.
 	own.bags.scannedAt = NOW - 30
 	own.bank.scannedAt = NOW - 600
 	own.mail.scannedAt = NOW - 7200
@@ -491,7 +493,8 @@ local function pseudoWorld(S)
 	return H.db({
 		chars = {
 			["11-22"] = own,
-			["33-22"] = H.charStore({ bags = H.dbItems({ r4(3) }), auctions = H.dbItems({ r4(2) }) }),
+			["33-22"] = H.charStore({ bags = H.dbItems({ r4(3) }), auctions = H.dbItems({ r4(2) }),
+				auctionsAt = NOW - 90000 }),
 			["44-22"] = H.charStore({ bags = H.dbItems({ r4(2) }) }),
 			["55-22"] = H.charStore({ bags = H.dbItems({ r4(1) }) }),
 			["66-22"] = H.charStore({ bags = H.dbItems({ r4(1) }) }),

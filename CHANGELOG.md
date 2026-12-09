@@ -5,6 +5,24 @@ All notable changes to Exact Item Count are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.1] - 2026-12-08
+
+### Changed
+
+- `On auction` does not include expired listings anymore. The item count will be updated
+  the next time you open the auction house or mailbox.
+
+### Fixed
+
+- Fixed an issue where the `On auction` section would not show listings of the item's
+  other qualities.
+- Fixed an issue where `/eic find` would show one quality's icon next to the count of
+  all qualities.
+- Fixed an issue where `/eic find` would list the item twice when it's both in the bag
+  and on auction.
+- **WoW: Forever**: fixed an issue where, in rare cases, item counts of alts were not
+  displayed.
+
 ## [1.7.0] - 2026-11-30
 
 ### Added
@@ -155,6 +173,7 @@ Initial public release. For **Midnight, patch 12.0.5** (retail).
 - **Live tooltip refresh** — holding or releasing the modifier key over an open tooltip
   updates the counts in place.
 
+[1.7.1]: https://github.com/BusNumber/ExactItemCount/releases/tag/v1.7.1
 [1.7.0]: https://github.com/BusNumber/ExactItemCount/releases/tag/v1.7.0
 [1.6.3]: https://github.com/BusNumber/ExactItemCount/releases/tag/v1.6.3
 [1.6.2]: https://github.com/BusNumber/ExactItemCount/releases/tag/v1.6.2

@@ -9,8 +9,9 @@
 --
 -- Stubs are deliberately strict where the real API has a documented contract the addon
 -- relies on: the quality lookups and RequestLoadItemDataByID error on non-string
--- arguments, and GetDetailedItemLevelInfo errors on nil -- so a regression that removes
--- one of the production guards fails a test instead of passing silently.
+-- arguments, GetDetailedItemLevelInfo errors on nil, and the two auction-house lookups
+-- error on a wrong-typed argument -- so a regression that removes one of the production
+-- guards fails a test instead of passing silently.
 
 local M = {}
 
@@ -74,6 +75,13 @@ local function resetState()
 	M.ownedAuctions = nil     -- GetOwnedAuctions result; nil = no result set in hand
 	M.fullOwnedResults = true -- HasFullOwnedAuctionResults (false = partial pages)
 	M.auctionsByID = {}       -- [auctionID] = AuctionInfo for GetAuctionInfoByID
+	M.sampleLinks = {}        -- [itemID] = GetItemKeySampleLink's answer; absent = nothing
+	M.timeLeftBands = {       -- [band] = { min, max } seconds for GetTimeLeftBandInfo.
+		[0] = { 0, 1800 },    -- Fixture values, not the live client's.
+		[1] = { 1800, 7200 },
+		[2] = { 7200, 43200 },
+		[3] = { 43200, 172800 },
+	}
 	M.inbox = {}              -- messages: { sender=, cod=, money=, attachments={stack,...} }
 	M.inboxTotal = nil        -- GetInboxNumItems 2nd return (server total); nil = #M.inbox
 	M.canCheckInbox = true    -- C_Mail.CanCheckInbox (false = server throttle)
@@ -82,7 +90,7 @@ local function resetState()
 	                          -- modeling "slots unreadable inside a post-hook"
 	M.displayedLink = nil     -- TooltipUtil.GetDisplayedItem fallback result
 	M.calls = { bagTip = 0, invTip = 0, inboxTip = 0, sendTip = 0,
-		queryOwned = 0, checkInbox = 0, requestLoad = {}, openToCategory = 0 }
+		queryOwned = 0, sampleLink = 0, checkInbox = 0, requestLoad = {}, openToCategory = 0 }
 	M.chatLines = {}          -- DEFAULT_CHAT_FRAME:AddMessage captures (chat output)
 	M.ui = {}                 -- every display string handed to the panel UI, in call order
 	M.optionGetters = {}      -- dropdown option getters, in registration order: they only
@@ -143,6 +151,20 @@ function M.link(id, tag, def)
 		reagent = def and def.reagent,
 	}
 	return link
+end
+
+-- A quality item's link the way the live client writes one: the tier's icon markup sits
+-- inside the brackets, after the name and a space ("[Name |A:...-Tier2:17:15::1|a]").
+-- `tier` picks the icon only; def is handed on to M.link, its name being the bare item
+-- name. (The live client also wraps a link in a colour code; no code under test reads
+-- that part, so it is not modelled.)
+function M.qualityLink(id, tag, tier, def)
+	local item = M.items[id]
+	local d = {}
+	for k, v in pairs(def or {}) do d[k] = v end
+	d.name = ((def and def.name) or (item and item.name) or ("Item" .. tostring(id)))
+		.. " |A:Professions-ChatIcon-Quality-12-Tier" .. tier .. ":17:15::1|a"
+	return M.link(id, tag, d)
 end
 
 local function itemFor(idOrLink)
@@ -280,6 +302,7 @@ function M.install()
 		ItemClass = { Recipe = 9 },
 		TooltipDataType = { Item = 17 },
 		AuctionStatus = { Active = 0, Sold = 1 },
+		AuctionHouseTimeLeftBand = { Short = 0, Medium = 1, Long = 2, VeryLong = 3 },
 		AuctionHouseNotification = { -- live 12.1 values (AuctionHouseEnumsDocumentation)
 			BidPlaced = 0, AuctionRemoved = 1, AuctionWon = 2,
 			AuctionOutbid = 3, AuctionSold = 4, AuctionExpired = 5,
@@ -443,13 +466,34 @@ function M.install()
 		FetchPurchasedBankTabIDs = function(bankType) return M.bankTabs[bankType] end,
 	}
 
-	-- Owned-auction fixtures use the wiki's OwnedAuctionInfo shape directly:
-	-- { itemKey = { itemID, itemLevel }, quantity, itemLink, status } -- so the tests
-	-- encode the exact field mapping ScanAuctions relies on.
+	-- Owned-auction fixtures use the OwnedAuctionInfo shape directly:
+	-- { itemKey = { itemID, itemLevel }, quantity, itemLink, status, timeLeftSeconds,
+	--   timeLeft } -- so the tests encode the exact field mapping ScanAuctions relies on.
+	-- A listed stack of materials arrives with no itemLink in the live client: leave the
+	-- field out to model it. Observed there, such a listing's item key still carries the
+	-- item's own level (23 on a herb), it reports timeLeftSeconds and no timeLeft band,
+	-- and the sample link below answers nothing for it (M.sampleLinks stays empty).
 	_G.C_AuctionHouse = {
 		QueryOwnedAuctions = function() M.calls.queryOwned = M.calls.queryOwned + 1 end,
 		GetOwnedAuctions = function() return M.ownedAuctions end,
 		HasFullOwnedAuctionResults = function() return M.fullOwnedResults end,
+		-- (itemKey) -> a link for the key, or nothing. Strict about its argument: the
+		-- live call takes the whole item key, never a bare id.
+		GetItemKeySampleLink = function(itemKey)
+			if type(itemKey) ~= "table" then
+				error("GetItemKeySampleLink: item key expected, got " .. type(itemKey), 2)
+			end
+			M.calls.sampleLink = M.calls.sampleLink + 1
+			return M.sampleLinks[itemKey.itemID]
+		end,
+		-- (band) -> (minSeconds, maxSeconds), or nothing for a band it does not know.
+		GetTimeLeftBandInfo = function(band)
+			if type(band) ~= "number" then
+				error("GetTimeLeftBandInfo: number expected, got " .. type(band), 2)
+			end
+			local b = M.timeLeftBands[band]
+			if b then return b[1], b[2] end
+		end,
 		-- AuctionInfo for one browsable listing ({ itemKey, itemLink } -- no quantity
 		-- field in the live struct); fixtures fill M.auctionsByID.
 		GetAuctionInfoByID = function(id) return M.auctionsByID[id] end,
